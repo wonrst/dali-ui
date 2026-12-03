@@ -20,6 +20,7 @@
 #include <algorithm>
 
 // INTERNAL INCLUDES
+#include <dali-ui-foundation/internal/text/ellipsis/ellipsis-metrics.h>
 #include <dali-ui-foundation/internal/text/final-elision-result.h>
 #include <dali-ui-foundation/internal/text/glyph-metrics-helper.h>
 #include <dali-ui-foundation/internal/text/line-run.h>
@@ -80,6 +81,11 @@ FontId FindEllipsisFontId(const GlyphInfo* glyphs, Length numberOfGlyphs, GlyphI
   return 0u;
 }
 } // unnamed namespace
+
+const std::string& ViewModel::GetLanguage() const
+{
+  return mModel->GetLanguage();
+}
 
 ViewModel::ViewModel(const ModelInterface* const model)
 : mModel(model),
@@ -627,7 +633,19 @@ void ViewModel::ElideGlyphs(TextAbstraction::FontClient& fontClient)
             {
               // Need to reshape the glyph as the font may be different in size.
               const GlyphInfo& ellipsisGlyph =
-                fontClient.GetEllipsisGlyph(fontClient.GetPointSize(ellipsisFontId));
+                fontClient.GetEllipsisGlyph(fontClient.GetPointSize(ellipsisFontId), mModel->GetLanguage());
+              if(!IsValidEllipsisGlyph(ellipsisGlyph))
+              {
+                // Preserve the original laid-out prefix without inserting an invalid marker.
+                mElidedGlyphs.Resize(numberOfActualLaidOutGlyphs);
+                mElidedLayout.Resize(numberOfActualLaidOutGlyphs);
+                mEndIndexOfElidedGlyphs = numberOfActualLaidOutGlyphs - 1u;
+                if(finalGlyphMappingRequested)
+                {
+                  mElidedFinalToSourceGlyphIndices.Resize(numberOfActualLaidOutGlyphs);
+                }
+                return;
+              }
 
               if(!firstPenSet || EqualsZero(glyphToRemove.advance))
               {

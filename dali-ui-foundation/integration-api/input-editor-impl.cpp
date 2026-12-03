@@ -381,6 +381,21 @@ void InputEditorImpl::SetStyledText(const Ui::Text::StyledText& styledText)
   }
 }
 
+void InputEditorImpl::SynchronizeTextLanguage()
+{
+  Actor self = Self();
+  if(mController->SetTextLanguage(ToStdString(DevelActor::GetInheritedLanguage(self))))
+  {
+    // Preserve logical editing state while refreshing the direction for measurement.
+    mController->SetLayoutDirection(mController->GetLayoutDirection(self));
+  }
+}
+
+Dali::String InputEditorImpl::GetTextLanguage() const
+{
+  return ToDaliString(mController->GetTextLanguage());
+}
+
 void InputEditorImpl::SetFontFamily(const Dali::String& fontFamily)
 {
   mController->SetDefaultFontFamily(ToStdString(fontFamily));
@@ -899,7 +914,8 @@ void InputEditorImpl::SetLayoutDirectionMode(Ui::Text::LayoutDirectionMode mode)
   if(mController->GetLayoutDirectionMode() != mode)
   {
     mController->SetLayoutDirectionMode(mode);
-    RequestTextRelayout();
+    Actor self = Self();
+    mController->SetLayoutDirection(mController->GetLayoutDirection(self));
   }
 }
 
@@ -1660,6 +1676,8 @@ void InputEditorImpl::OnInitialize()
   mController->SetTextElideEnabled(false);
 
   self.LayoutDirectionChangedSignal().Connect(this, &InputEditorImpl::OnLayoutDirectionChanged);
+  self.LanguageChangedSignal().Connect(this, &InputEditorImpl::OnLanguageChanged);
+  SynchronizeTextLanguage();
 
   auto viewHandle = Ui::View::DownCast(self);
   viewHandle.SetFocusable(true);
@@ -2020,6 +2038,7 @@ void InputEditorImpl::OnFocusLost()
 
 void InputEditorImpl::OnSceneConnection(int depth)
 {
+  SynchronizeTextLanguage();
   // Sets the depth to the visuals inside the text's decorator.
   mDecorator->SetTextDepth(depth);
 
@@ -2031,9 +2050,12 @@ void InputEditorImpl::OnSceneConnection(int depth)
   Dali::Window window = Window::Get(Self());
   if(window)
   {
-    // Sets layoutDirection value
-    Dali::LayoutDirection::Type layoutDirection = window.GetRootLayer().GetEffectiveLayoutDirection();
-    mController->SetLayoutDirection(layoutDirection);
+    // A detached measurement may already have shaped text in another direction.
+    Actor self = Self();
+    if(mController->SetLayoutDirection(mController->GetLayoutDirection(self)))
+    {
+      mController->ChangedLayoutDirection();
+    }
 
     // Set BoundingBox to window size if not already set.
     BoundsInteger boundingBox;
@@ -2571,12 +2593,32 @@ bool InputEditorImpl::OnTouched(Actor actor, TouchEvent touch)
 
 void InputEditorImpl::OnLayoutDirectionChanged(Actor actor, LayoutDirection::Type type)
 {
+  if(mController->GetLayoutDirectionMode() == Ui::Text::LayoutDirectionMode::LOCALE)
+  {
+    Actor self = Self();
+    if(!mController->SetLayoutDirection(mController->GetLayoutDirection(self)))
+    {
+      return;
+    }
+    mController->InvalidateMeasure();
+  }
+  else
+  {
+    mController->SetLayoutDirection(type);
+  }
   mController->ChangedLayoutDirection();
+}
+
+void InputEditorImpl::OnLanguageChanged(Actor, StringView)
+{
+  SynchronizeTextLanguage();
 }
 
 void InputEditorImpl::OnLocaleChanged(std::string locale)
 {
-  mController->InvalidateFontData();
+  SynchronizeTextLanguage();
+  Actor self = Self();
+  mController->InvalidateLocaleData(self);
 }
 
 void InputEditorImpl::OnKeyboardStatusChanged(InputMethodContext context, InputMethodContext::State state)
