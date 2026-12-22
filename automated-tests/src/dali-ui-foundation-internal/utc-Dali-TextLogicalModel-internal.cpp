@@ -28,9 +28,11 @@
 #include <dali-ui-foundation/public-api/views/text-controls/label.h>
 #include <dali-ui-test-suite-utils.h>
 #include <dali-ui/ui-event-thread-callback.h>
+#include <dali-ui/ui-text-abstraction.h>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <vector>
 
@@ -503,7 +505,7 @@ int UtcDaliMultilanguageFontLookupCacheAndLocaleP(void)
   auto support = MultilanguageSupport::New(false);
   auto& impl = Text::GetImplementation(support);
   TextAbstraction::FontDescription description;
-  description.family = "DejaVu Sans";
+  description.family = "Mock";
 
   impl.CacheFontId(description, 100u, 0u, 0u, 0u);
   DALI_TEST_EQUALS(impl.FindCachedFontId(description, 100u, 0u, 0u), 0u, TEST_LOCATION);
@@ -528,6 +530,22 @@ int UtcDaliMultilanguageFontLookupCacheAndLocaleP(void)
   DALI_TEST_EQUALS(impl.FindCachedFontId(description, 101u, 0u, 0u, "ja-jp"), 99u, TEST_LOCATION);
   impl.OnStyleChanged({}, Dali::StyleChange::DEFAULT_FONT_CHANGE);
   DALI_TEST_EQUALS(impl.FindCachedFontId(description, 101u, 0u, 0u, "ja-jp"), 0u, TEST_LOCATION);
+
+  // A failed first lookup must not prevent the next identical request from being cached.
+  auto              client = TextAbstraction::FontClient::New();
+  const auto        size   = 14u * client.GetNumberOfPointsPerOneUnitOfPointSize();
+  Vector<Character> text;
+  text.PushBack('a');
+  text.PushBack('b');
+  Vector<ScriptRun> scripts;
+  support.SetScripts(text, 0u, 2u, scripts);
+  Vector<FontRun> fonts;
+  TextAbstraction::SetTestFontLookupFailures(client, 1u);
+  support.ValidateFonts(client, text, scripts, {}, description, size, 1.f, 0u, 2u, fonts, nullptr, {});
+  const auto id = impl.FindCachedFontId(description, size, 0u, 0u);
+  DALI_TEST_CHECK(id != 0u);
+  DALI_TEST_CHECK(!fonts.Empty());
+  DALI_TEST_EQUALS(fonts[fonts.Count() - 1u].fontId, id, TEST_LOCATION);
   END_TEST;
 }
 
@@ -687,5 +705,84 @@ int UtcDaliMultilanguageEmptyDefaultListsPreserveExplicitP(void)
   DALI_TEST_CHECK(!fonts.Empty());
   DALI_TEST_EQUALS(fonts[0].fontId, fontId, TEST_LOCATION);
   DALI_TEST_CHECK(mixedFonts == retained && mixedFonts->mFonts.size() == 2u);
+  END_TEST;
+}
+
+namespace
+{
+struct ExpectedFontRun
+{
+  Length       length;
+  unsigned int points;
+};
+
+void CheckEmojiSizes(MultilanguageSupport& support, TextAbstraction::FontClient& client,
+                     std::initializer_list<Character> characters, CharacterRun range,
+                     std::initializer_list<ExpectedFontRun> expected)
+{
+  const auto                             unit = client.GetNumberOfPointsPerOneUnitOfPointSize();
+  const TextAbstraction::FontDescription description{};
+  Vector<Character>                      text;
+  for(Character character : characters)
+  {
+    text.PushBack(character);
+  }
+  const auto        length = static_cast<Length>(text.Count());
+  Vector<ScriptRun> scripts;
+  support.SetScripts(text, 0u, length, scripts);
+  FontDescriptionRun span;
+  span.characterRun = range;
+  span.size         = 20u * unit;
+  span.sizeDefined  = true;
+  Vector<FontDescriptionRun> spans;
+  spans.PushBack(span);
+  Vector<FontRun> fonts;
+  support.ValidateFonts(client, text, scripts, spans, description, 10u * unit, 1.f, 0u, length, fonts, nullptr, {});
+
+  DALI_TEST_EQUALS(fonts.Count(), expected.size(), TEST_LOCATION);
+  CharacterIndex start = 0u;
+  unsigned int   index = 0u;
+  for(const auto& run : expected)
+  {
+    const auto& font = fonts[index++];
+    DALI_TEST_EQUALS(font.characterRun.characterIndex, start, TEST_LOCATION);
+    DALI_TEST_EQUALS(font.characterRun.numberOfCharacters, run.length, TEST_LOCATION);
+    DALI_TEST_EQUALS(client.GetPointSize(font.fontId), run.points * unit, TEST_LOCATION);
+    start += run.length;
+  }
+}
+} // namespace
+
+int UtcDaliMultilanguageIndependentEmojiSizesP(void)
+{
+  UiTestApplication application;
+  auto              support = MultilanguageSupport::New(false);
+  auto              client  = TextAbstraction::FontClient::New();
+
+  // A span may begin inside the first flag and either persist or revert before the next.
+  const std::initializer_list<Character> flags = {0x1F1F0u, 0x1F1F7u, 0x1F1F0u, 0x1F1F7u, 0x1F1F0u, 0x1F1F7u};
+  CheckEmojiSizes(support, client, flags, {2u, 2u}, {{2u, 10u}, {2u, 20u}, {2u, 10u}});
+  CheckEmojiSizes(support, client, flags, {1u, 3u}, {{2u, 10u}, {2u, 20u}, {2u, 10u}});
+  CheckEmojiSizes(support, client, flags, {1u, 1u}, {{6u, 10u}});
+  CheckEmojiSizes(support, client, {0x1F1F0u, 0x1F1F7u, 0xFE0Fu}, {2u, 1u}, {{3u, 10u}});
+  END_TEST;
+}
+
+int UtcDaliMultilanguageEmojiPresentationSizesP(void)
+{
+  UiTestApplication                      application;
+  auto                                   support = MultilanguageSupport::New(false);
+  auto                                   client  = TextAbstraction::FontClient::New();
+  const auto                             unit    = client.GetNumberOfPointsPerOneUnitOfPointSize();
+  const TextAbstraction::FontDescription description{};
+
+  // Seed a different effective size so presentation fallback is observable.
+  TextAbstraction::SetTestVariationCharacter(client, 0x2764u);
+  for(Character selector : {0xFE0Eu, 0xFE0Fu})
+  {
+    Text::GetImplementation(support).CacheFontId(description, 10u * unit, 0u, 0u, client.GetFontId(description, 12u * unit));
+    CheckEmojiSizes(support, client, {0x2764u, selector, '1', selector}, {2u, 2u}, {{2u, 10u}, {2u, 20u}});
+    CheckEmojiSizes(support, client, {'1', selector, 0x20E3u, '2', selector, 0x20E3u}, {3u, 3u}, {{3u, 10u}, {3u, 20u}});
+  }
   END_TEST;
 }

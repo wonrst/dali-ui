@@ -14,43 +14,46 @@ CharacterRun RetrieveClusteredCharactersOfCharacterIndex(const VisualModelPtr&  
                                                          const LogicalModelPtr& logicalModel,
                                                          const CharacterIndex&  characterIndex)
 {
-  // Initialization
-  CharacterRun clusteredCharacters;
-  clusteredCharacters.characterIndex     = characterIndex;
-  clusteredCharacters.numberOfCharacters = 1u;
-
-  const GlyphIndex* const     charactersToGlyphBuffer  = visualModel->mCharactersToGlyph.Begin();
-  const Length* const         charactersPerGlyphBuffer = visualModel->mCharactersPerGlyph.Begin();
-  const CharacterIndex* const glyphsToCharacters       = visualModel->mGlyphsToCharacters.Begin();
-
-  GlyphIndex glyphIndex               = *(charactersToGlyphBuffer + characterIndex);
-  Length     actualNumberOfCharacters = *(charactersPerGlyphBuffer + glyphIndex);
-
-  if(actualNumberOfCharacters > 1u)
+  const CharacterRun singleCharacter{characterIndex, 1u};
+  const auto&        charactersToGlyph  = visualModel->mCharactersToGlyph;
+  const auto&        charactersPerGlyph = visualModel->mCharactersPerGlyph;
+  const auto&        glyphsToCharacters = visualModel->mGlyphsToCharacters;
+  if(characterIndex >= charactersToGlyph.Count())
   {
-    const Script script = logicalModel->GetScript(characterIndex);
-    // Prevents to break the Latin ligatures like fi, ff, or Arabic ﻻ, ...
-    // Keep actual index of character as is. Because these characters cannot be clustered.
-
-    if(!HasLigatureMustBreak(script))
-    {
-      clusteredCharacters.numberOfCharacters = actualNumberOfCharacters;
-      clusteredCharacters.characterIndex     = *(glyphsToCharacters + glyphIndex); // firstCharacterIndex
-    }
-  }
-  else
-  {
-    while(0u == actualNumberOfCharacters)
-    {
-      ++glyphIndex;
-      actualNumberOfCharacters = *(charactersPerGlyphBuffer + glyphIndex);
-    }
-
-    clusteredCharacters.characterIndex     = *(glyphsToCharacters + glyphIndex); // firstCharacterIndex
-    clusteredCharacters.numberOfCharacters = actualNumberOfCharacters;
+    return singleCharacter;
   }
 
-  return clusteredCharacters;
+  GlyphIndex glyphIndex = charactersToGlyph[characterIndex];
+  if(glyphIndex >= charactersPerGlyph.Count())
+  {
+    return singleCharacter;
+  }
+
+  if(charactersPerGlyph[glyphIndex] > 1u && HasLigatureMustBreak(logicalModel->GetScript(characterIndex)))
+  {
+    return singleCharacter;
+  }
+
+  // In a multi-glyph cluster only the last glyph carries the character count.
+  while(charactersPerGlyph[glyphIndex] == 0u)
+  {
+    if(++glyphIndex >= charactersPerGlyph.Count())
+    {
+      return singleCharacter;
+    }
+  }
+  if(glyphIndex >= glyphsToCharacters.Count())
+  {
+    return singleCharacter;
+  }
+
+  const CharacterIndex first  = glyphsToCharacters[glyphIndex];
+  const Length         length = charactersPerGlyph[glyphIndex];
+  if(first > characterIndex || characterIndex - first >= length || length > charactersToGlyph.Count() - first)
+  {
+    return singleCharacter;
+  }
+  return {first, length};
 }
 
 } // namespace Text

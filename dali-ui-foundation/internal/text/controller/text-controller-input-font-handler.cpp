@@ -100,9 +100,7 @@ void Controller::InputFontHandler::SetInputFontFamily(Controller& controller, co
         // The memory allocated for the font family name is freed when the font description is removed from the logical
         // model.
 
-        controller.mImpl->mTextUpdateInfo.mCharacterIndex             = startOfSelectedText;
-        controller.mImpl->mTextUpdateInfo.mNumberOfCharactersToRemove = lengthOfSelectedText;
-        controller.mImpl->mTextUpdateInfo.mNumberOfCharactersToAdd    = lengthOfSelectedText;
+        controller.mImpl->mTextUpdateInfo.AccumulateEdit(startOfSelectedText, lengthOfSelectedText, lengthOfSelectedText);
       }
       else
       {
@@ -166,9 +164,7 @@ void Controller::InputFontHandler::SetInputFontWeight(const Controller& controll
         fontDescriptionRun.weight        = weight;
         fontDescriptionRun.weightDefined = true;
 
-        controller.mImpl->mTextUpdateInfo.mCharacterIndex             = startOfSelectedText;
-        controller.mImpl->mTextUpdateInfo.mNumberOfCharactersToRemove = lengthOfSelectedText;
-        controller.mImpl->mTextUpdateInfo.mNumberOfCharactersToAdd    = lengthOfSelectedText;
+        controller.mImpl->mTextUpdateInfo.AccumulateEdit(startOfSelectedText, lengthOfSelectedText, lengthOfSelectedText);
       }
       else
       {
@@ -243,9 +239,7 @@ void Controller::InputFontHandler::SetInputFontWidth(Controller& controller, Fon
         fontDescriptionRun.width        = width;
         fontDescriptionRun.widthDefined = true;
 
-        controller.mImpl->mTextUpdateInfo.mCharacterIndex             = startOfSelectedText;
-        controller.mImpl->mTextUpdateInfo.mNumberOfCharactersToRemove = lengthOfSelectedText;
-        controller.mImpl->mTextUpdateInfo.mNumberOfCharactersToAdd    = lengthOfSelectedText;
+        controller.mImpl->mTextUpdateInfo.AccumulateEdit(startOfSelectedText, lengthOfSelectedText, lengthOfSelectedText);
       }
       else
       {
@@ -320,9 +314,7 @@ void Controller::InputFontHandler::SetInputFontSlant(Controller& controller, Fon
         fontDescriptionRun.slant        = slant;
         fontDescriptionRun.slantDefined = true;
 
-        controller.mImpl->mTextUpdateInfo.mCharacterIndex             = startOfSelectedText;
-        controller.mImpl->mTextUpdateInfo.mNumberOfCharactersToRemove = lengthOfSelectedText;
-        controller.mImpl->mTextUpdateInfo.mNumberOfCharactersToAdd    = lengthOfSelectedText;
+        controller.mImpl->mTextUpdateInfo.AccumulateEdit(startOfSelectedText, lengthOfSelectedText, lengthOfSelectedText);
       }
       else
       {
@@ -399,9 +391,7 @@ void Controller::InputFontHandler::SetInputFontPointSize(Controller& controller,
         fontDescriptionRun.size        = static_cast<PointSize26Dot6>(size * 64.f);
         fontDescriptionRun.sizeDefined = true;
 
-        controller.mImpl->mTextUpdateInfo.mCharacterIndex             = startOfSelectedText;
-        controller.mImpl->mTextUpdateInfo.mNumberOfCharactersToRemove = lengthOfSelectedText;
-        controller.mImpl->mTextUpdateInfo.mNumberOfCharactersToAdd    = lengthOfSelectedText;
+        controller.mImpl->mTextUpdateInfo.AccumulateEdit(startOfSelectedText, lengthOfSelectedText, lengthOfSelectedText);
       }
       else
       {

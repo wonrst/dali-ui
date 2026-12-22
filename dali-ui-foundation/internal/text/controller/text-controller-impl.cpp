@@ -69,6 +69,27 @@ const char* MIME_TYPE_HTML       = "application/xhtml+xml";
 
 namespace DALI_NAMESPACE::Ui::Text
 {
+void TextUpdateInfo::AccumulateEdit(CharacterIndex start, Length removed, Length added)
+{
+  if(mNumberOfCharactersToAdd == 0u && mNumberOfCharactersToRemove == 0u)
+  {
+    mCharacterIndex             = start;
+    mNumberOfCharactersToRemove = removed;
+    mNumberOfCharactersToAdd    = added;
+    return;
+  }
+
+  // Both ends below are exclusive offsets in the text before this edit.
+  // Extend the previous layout range only by the part outside the pending replacement.
+  const CharacterIndex mergedStart  = std::min(mCharacterIndex, start);
+  const CharacterIndex mergedEnd    = std::max(mCharacterIndex + mNumberOfCharactersToAdd, start + removed);
+  const Length         mergedLength = mergedEnd - mergedStart;
+
+  mCharacterIndex = mergedStart;
+  mNumberOfCharactersToRemove += mergedLength - mNumberOfCharactersToAdd;
+  mNumberOfCharactersToAdd = mergedLength - removed + added;
+}
+
 namespace
 {
 void SetDefaultInputStyle(Ui::Integration::Text::InputStyle& inputStyle, const FontDefaults* const fontDefaults, const Vector4& textColor)
@@ -483,6 +504,7 @@ EventData::EventData(DecoratorPtr decorator, InputMethodContext& inputMethodCont
   mRightSelectionPosition(0u),
   mPreEditStartPosition(0u),
   mPreEditLength(0u),
+  mPreEditStyleLength(0u),
   mCursorHookPositionX(0.f),
   mDoubleTapAction(Controller::NoTextTap::NO_ACTION),
   mLongPressAction(Controller::NoTextTap::SHOW_SELECTION_POPUP),
@@ -1147,7 +1169,9 @@ void Controller::Impl::SetTextSelectionRange(const uint32_t* pStart, const uint3
     return;
   }
 
-  if(mEventData->mSelectionEnabled && (pStart || pEnd))
+  // Callers gate new selections. An edit must also collapse a selection
+  // when the control has disabled further selection.
+  if(pStart || pEnd)
   {
     uint32_t length   = static_cast<uint32_t>(mModel->mLogicalModel->mText.Count());
     uint32_t oldStart = mEventData->mLeftSelectionPosition;
@@ -1195,6 +1219,25 @@ CharacterIndex Controller::Impl::GetPrimaryCursorPosition() const
   return mEventData->mPrimaryCursorPosition;
 }
 
+bool Controller::Impl::HasCurrentMapping(const Model& model) const
+{
+  // SetInputColor also records a range, without changing the text or its geometry.
+  const bool colorOnly = mOperationsPending == COLOR && !mTextUpdateInfo.mFullRelayoutNeeded;
+  // Measurement may drain the queue before the pending edit has been laid out.
+  if(!mModifyEvents.Empty() || (mOperationsPending & (CONVERT_TO_UTF32 | GET_SCRIPTS | VALIDATE_FONTS | SHAPE_TEXT)) ||
+     (!colorOnly && mTextUpdateInfo.mCharacterIndex != static_cast<CharacterIndex>(-1)) || mTextUpdateInfo.mClearAll ||
+     mTextUpdateInfo.mPreviousNumberOfCharacters != mModel->mLogicalModel->mText.Count())
+  {
+    return false;
+  }
+
+  const auto& visual = *model.mVisualModel;
+  const auto  count  = model.mLogicalModel->mText.Count();
+  const auto  glyphs = visual.mGlyphs.Count();
+  return glyphs != 0u && visual.mCharactersToGlyph.Count() == count && visual.mGlyphsPerCharacter.Count() == count &&
+         visual.mGlyphsToCharacters.Count() == glyphs && visual.mCharactersPerGlyph.Count() == glyphs;
+}
+
 bool Controller::Impl::SetPrimaryCursorPosition(CharacterIndex index, bool focused)
 {
   if(nullptr == mEventData)
@@ -1230,7 +1273,22 @@ bool Controller::Impl::SetPrimaryCursorPosition(CharacterIndex index, bool focus
                                                     mEventData->mRightSelectionPosition);
     }
 
-    ScrollTextToMatchCursor();
+    const auto  geometry = GetEditableGeometryModel();
+    const auto& visual   = *geometry->mVisualModel;
+    if((mOperationsPending == NO_OPERATION || mOperationsPending == COLOR) && !mTextUpdateInfo.mFullRelayoutNeeded && HasCurrentMapping(*geometry) &&
+       !visual.mLines.Empty() && visual.mGlyphPositions.Count() == visual.mGlyphs.Count())
+    {
+      ScrollTextToMatchCursor();
+    }
+    else
+    {
+      // After measurement, restore the cursor anchor once the control is laid out again.
+      if(mTextUpdateInfo.mFullRelayoutNeeded && mModifyEvents.Empty() && !visual.mGlyphPositions.Empty())
+      {
+        mEventData->mScrollAfterDelete = true;
+      }
+      mEventData->mScrollAfterUpdatePosition = true;
+    }
   }
 
   if(nullptr != mEditableControlInterface)
@@ -1302,20 +1360,20 @@ void Controller::Impl::RetrieveSelection(std::string& selectedText, bool deleteA
 
   NormalizeReplacementSelection(mEventData->mLeftSelectionPosition, mEventData->mRightSelectionPosition);
 
-  const bool handlesCrossed = mEventData->mLeftSelectionPosition > mEventData->mRightSelectionPosition;
+  const CharacterIndex startOfSelectedText = std::min(mEventData->mLeftSelectionPosition, mEventData->mRightSelectionPosition);
+  const CharacterIndex endOfSelectedText   = std::max(mEventData->mLeftSelectionPosition, mEventData->mRightSelectionPosition);
+  Vector<Character>&   utf32Characters     = mModel->mLogicalModel->mText;
+  const Length         numberOfCharacters  = static_cast<Length>(utf32Characters.Count());
 
-  // Get start and end position of selection
-  const CharacterIndex startOfSelectedText =
-    handlesCrossed ? mEventData->mRightSelectionPosition : mEventData->mLeftSelectionPosition;
-  const Length lengthOfSelectedText =
-    (handlesCrossed ? mEventData->mLeftSelectionPosition : mEventData->mRightSelectionPosition) - startOfSelectedText;
-
-  Vector<Character>& utf32Characters    = mModel->mLogicalModel->mText;
-  const Length       numberOfCharacters = static_cast<Dali::Ui::Text::Length>(utf32Characters.Count());
-
-  // Validate the start and end selection points
-  if((startOfSelectedText + lengthOfSelectedText) <= numberOfCharacters)
+  if(startOfSelectedText < endOfSelectedText && endOfSelectedText <= numberOfCharacters)
   {
+    const Length lengthOfSelectedText = endOfSelectedText - startOfSelectedText;
+    if(deleteAfterRetrieval && lengthOfSelectedText > (std::numeric_limits<int>::max)())
+    {
+      selectedText.clear();
+      return;
+    }
+
     // Get text as a UTF8 string
     Utf32ToUtf8(&utf32Characters[startOfSelectedText], lengthOfSelectedText, selectedText);
 
@@ -1344,15 +1402,11 @@ void Controller::Impl::RetrieveSelection(std::string& selectedText, bool deleteA
       // Mark the paragraphs to be updated.
       if(Layout::Engine::SINGLE_LINE_BOX == mLayoutEngine.GetLayout())
       {
-        mTextUpdateInfo.mCharacterIndex             = 0;
-        mTextUpdateInfo.mNumberOfCharactersToRemove = mTextUpdateInfo.mPreviousNumberOfCharacters;
-        mTextUpdateInfo.mNumberOfCharactersToAdd    = mTextUpdateInfo.mPreviousNumberOfCharacters - lengthOfSelectedText;
-        mTextUpdateInfo.mClearAll                   = true;
+        mTextUpdateInfo.SetFullUpdate(numberOfCharacters - lengthOfSelectedText);
       }
       else
       {
-        mTextUpdateInfo.mCharacterIndex             = startOfSelectedText;
-        mTextUpdateInfo.mNumberOfCharactersToRemove = lengthOfSelectedText;
+        mTextUpdateInfo.AccumulateEdit(startOfSelectedText, lengthOfSelectedText, 0u);
       }
 
       // Delete text between handles
@@ -1360,15 +1414,14 @@ void Controller::Impl::RetrieveSelection(std::string& selectedText, bool deleteA
       Vector<Character>::Iterator last  = first + lengthOfSelectedText;
       utf32Characters.Erase(first, last);
 
-      // Will show the cursor at the first character of the selection.
-      mEventData->mPrimaryCursorPosition =
-        handlesCrossed ? mEventData->mRightSelectionPosition : mEventData->mLeftSelectionPosition;
+      // A second cut can read the endpoints before the next layout.
+      mEventData->mPrimaryCursorPosition = startOfSelectedText;
+      mEventData->CollapseSelection();
     }
     else
     {
       // Will show the cursor at the last character of the selection.
-      mEventData->mPrimaryCursorPosition =
-        handlesCrossed ? mEventData->mLeftSelectionPosition : mEventData->mRightSelectionPosition;
+      mEventData->mPrimaryCursorPosition = endOfSelectedText;
     }
 
     mEventData->mDecoratorUpdated = true;

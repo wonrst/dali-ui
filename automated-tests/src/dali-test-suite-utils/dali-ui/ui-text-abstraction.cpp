@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 using namespace Dali;
 
@@ -278,6 +279,11 @@ public:
   }
   FontId GetFontId(const FontDescription& fontDescription, PointSize26Dot6 pointSize, FaceIndex faceIndex, Property::Map* variationsMapPtr)
   {
+    if(mLookupFailures > 0u)
+    {
+      --mLookupFailures;
+      return 0u;
+    }
     return GetMockFontId(pointSize);
   }
   bool IsScalable(const FontPath& path)
@@ -314,7 +320,7 @@ public:
   }
   GlyphIndex GetGlyphIndex(FontId fontId, Character charcode, Character variantSelector)
   {
-    return 0;
+    return mVariationCharacter != 0u && charcode == mVariationCharacter ? variantSelector : 0u;
   }
   bool GetGlyphMetrics(GlyphInfo* array, uint32_t size, bool horizontal)
   {
@@ -494,6 +500,9 @@ public:
     return isChanged;
   }
 
+  unsigned int mLookupFailures{0u};
+  Character    mVariationCharacter{0u};
+
 private:
   unsigned int mSystemDefaultsResetCount{0u};
   bool mIsAtlasLimitationEnabled;
@@ -503,18 +512,6 @@ private:
 class Shaping : public BaseObject
 {
 public:
-  Shaping()
-  : mText(nullptr),
-    mNumChars(0u),
-    mFontId(0u)
-  {
-  }
-
-  ~Shaping()
-  {
-    delete[] mText;
-  }
-
   static Dali::TextAbstraction::Shaping New()
   {
     return Dali::TextAbstraction::Shaping(new Shaping);
@@ -546,56 +543,65 @@ public:
 
   void GetGlyphs(GlyphInfo* glyphStore, unsigned int* mappingTable)
   {
-    // Return store & mapping table (0, 1, 2, 3... N-1))
-    if(glyphStore && mappingTable)
+    if(!mappingTable)
     {
-      for(unsigned int i = 0; i < mNumChars; ++i)
+      return;
+    }
+    for(std::size_t i = 0u; i < mGlyphs.size(); ++i)
+    {
+      mappingTable[i] = mGlyphs[i].characterIndex;
+      if(glyphStore)
       {
-        GlyphInfo& glyph = *(glyphStore + i);
-
-        // Dummy info for testing
+        GlyphInfo& glyph = glyphStore[i];
         glyph.fontId   = mFontId;
-        glyph.index    = mText[i];
+        glyph.index      = mGlyphs[i].character;
         glyph.advance  = 1.0f;
         glyph.xBearing = 0.0f;
         glyph.yBearing = 0.0f;
-
-        mappingTable[i] = i;
       }
-    }
-    for(unsigned int i = 0; i < mNumChars; ++i)
-    {
-      mappingTable[i] = i;
     }
   }
 
+  Character    mLigatureFirst{0u};
+  Character    mLigatureSecond{0u};
   std::string  mLastLanguage;
   unsigned int mFailuresRemaining{0u};
 
   Length Shape(TextAbstraction::FontClient& fontClient, unsigned int const* text, unsigned int numChars, unsigned int fontId, Script script)
   {
     mFontId = fontId;
-
-    if(mText)
-    {
-      delete[] mText;
-    }
-    // Match the real shaper's invalid-face contract without inventing glyphs.
-    mNumChars = fontId == 0u || mFailuresRemaining > 0u ? 0u : numChars;
+    mGlyphs.clear();
     if(mFailuresRemaining > 0u)
     {
       --mFailuresRemaining;
+      return 0u;
     }
-    mText = new unsigned int[mNumChars];
-    memcpy(mText, text, mNumChars * sizeof(unsigned int));
+    if(fontId == 0u)
+    {
+      return 0u;
+    }
 
-    return mNumChars;
+    // Keep the original one-to-one mapping unless the test specifies a pair.
+    mGlyphs.reserve(numChars);
+    for(unsigned int i = 0u; i < numChars; ++i)
+    {
+      mGlyphs.push_back({text[i], i});
+      if(mLigatureFirst != 0u && text[i] == mLigatureFirst && i + 1u < numChars && text[i + 1u] == mLigatureSecond)
+      {
+        ++i;
+      }
+    }
+    return static_cast<Length>(mGlyphs.size());
   }
 
 private:
-  unsigned int* mText; ///< UTF-32
-  unsigned int  mNumChars;
-  FontId        mFontId;
+  struct MockGlyph
+  {
+    Character    character;
+    unsigned int characterIndex;
+  };
+  std::vector<MockGlyph> mGlyphs;
+  FontId                 mFontId{0u};
 };
 
 } // namespace Internal
@@ -1263,6 +1269,23 @@ Length Shaping::ShapeWithLanguage(TextAbstraction::FontClient& client,
 const std::string& GetTestShapingLanguage(Shaping& shaping)
 {
   return GetImplementation(shaping).mLastLanguage;
+}
+
+void SetTestFontLookupFailures(FontClient& client, unsigned int count)
+{
+  GetImplementation(client).mLookupFailures = count;
+}
+
+void SetTestVariationCharacter(FontClient& client, Character character)
+{
+  GetImplementation(client).mVariationCharacter = character;
+}
+
+void SetTestLigature(Shaping& shaping, Character first, Character second)
+{
+  auto& impl           = GetImplementation(shaping);
+  impl.mLigatureFirst  = first;
+  impl.mLigatureSecond = second;
 }
 
 void SetTestShapingFailures(Shaping& shaping, unsigned int count)

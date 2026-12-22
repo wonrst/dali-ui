@@ -20,6 +20,8 @@
 #include <dali/public-api/math/math-utils.h>
 #include <memory.h>
 #include <atomic>
+#include <climits>
+#include <cstdint>
 
 // INTERNAL INCLUDES
 #include <dali-ui-foundation/integration-api/text/text-editable-control-interface.h>
@@ -87,24 +89,6 @@ void Controller::TextUpdater::SetText(Controller& controller, const std::string&
   CharacterIndex lastCursorIndex = 0u;
 
   EventData*& eventData = impl.mEventData;
-
-  if(nullptr != eventData)
-  {
-    // If popup shown then hide it by switching to Editing state
-    if((EventData::SELECTING == eventData->mState) || (EventData::EDITING_WITH_POPUP == eventData->mState) ||
-       (EventData::EDITING_WITH_GRAB_HANDLE == eventData->mState) ||
-       (EventData::EDITING_WITH_PASTE_POPUP == eventData->mState))
-    {
-      if((impl.mSelectableControlInterface != nullptr) && (EventData::SELECTING == eventData->mState))
-      {
-        impl.mSelectableControlInterface->SelectionChanged(
-          eventData->mLeftSelectionPosition, eventData->mRightSelectionPosition, eventData->mPrimaryCursorPosition,
-          eventData->mPrimaryCursorPosition);
-      }
-
-      impl.ChangeState(EventData::EDITING);
-    }
-  }
 
   if(!text.empty())
   {
@@ -179,7 +163,8 @@ void Controller::TextUpdater::SetText(Controller& controller, const std::string&
 
   if(nullptr != eventData)
   {
-    // Cancel previously queued events
+    // Discard the old range before TextChanged can trigger a clipboard request.
+    eventData->CollapseSelection();
     eventData->mEventQueue.clear();
   }
 
@@ -298,7 +283,8 @@ void Controller::TextUpdater::SetStyledText(Controller& controller, const Styled
 
   if(nullptr != eventData)
   {
-    // Cancel previously queued events
+    // Discard the old range before TextChanged can trigger a clipboard request.
+    eventData->CollapseSelection();
     eventData->mEventQueue.clear();
   }
 
@@ -342,12 +328,11 @@ void Controller::TextUpdater::InsertText(Controller& controller, const std::stri
   // Remove the previous InputMethodContext pre-edit.
   if(eventData->mPreEditFlag && (0u != eventData->mPreEditLength))
   {
-    removedPrevious =
-      RemoveText(controller, -static_cast<int>(eventData->mPrimaryCursorPosition - eventData->mPreEditStartPosition),
-                 eventData->mPreEditLength, DONT_UPDATE_INPUT_STYLE, true);
-
-    eventData->mPrimaryCursorPosition = eventData->mPreEditStartPosition;
-    eventData->mPreEditLength         = 0u;
+    if(eventData->mPreEditLength <= INT_MAX)
+    {
+      removedPrevious = RemoveText(controller, 0, static_cast<int>(eventData->mPreEditLength), DONT_UPDATE_INPUT_STYLE, true);
+    }
+    impl.ClearPreEditFlag();
   }
   else
   {
@@ -410,22 +395,6 @@ void Controller::TextUpdater::InsertText(Controller& controller, const std::stri
     {
       impl.ClearPreEditFlag();
     }
-    else if(PRE_EDIT == type)
-    {
-      if(!eventData->mPreEditFlag)
-      {
-        DALI_LOG_INFO(gLogFilter, Debug::Verbose, "Entered PreEdit state\n");
-
-        // Record the start of the pre-edit text
-        eventData->mPreEditStartPosition = eventData->mPrimaryCursorPosition;
-      }
-
-      eventData->mPreEditLength = static_cast<Dali::Ui::Text::Length>(utf32Characters.Count());
-      eventData->mPreEditFlag   = true;
-
-      DALI_LOG_INFO(gLogFilter, Debug::Verbose, "mPreEditStartPosition %d mPreEditLength %d\n",
-                    eventData->mPreEditStartPosition, eventData->mPreEditLength);
-    }
 
     const Length numberOfCharactersInModel = static_cast<Dali::Ui::Text::Length>(logicalModel->mText.Count());
 
@@ -446,6 +415,15 @@ void Controller::TextUpdater::InsertText(Controller& controller, const std::stri
     CharacterIndex& cursorIndex = eventData->mPrimaryCursorPosition;
     cursorIndex                 = impl.NormalizeReplacementBoundary(cursorIndex,
                                                                     ReplacementEditNormalizer::BoundaryAffinity::TRAILING);
+
+    if(PRE_EDIT == type)
+    {
+      // Use the normalized insertion point and the accepted length.
+      eventData->mPreEditStartPosition = cursorIndex;
+      eventData->mPreEditLength        = maxSizeOfNewText;
+      eventData->mPreEditStyleLength   = maxSizeOfNewText;
+      eventData->mPreEditFlag          = maxSizeOfNewText != 0u;
+    }
 
     impl.PrepareEditableTextEdit(cursorIndex, 0u, maxSizeOfNewText);
 
@@ -556,26 +534,23 @@ void Controller::TextUpdater::InsertText(Controller& controller, const std::stri
     // Mark the first paragraph to be updated.
     if(Layout::Engine::SINGLE_LINE_BOX == impl.mLayoutEngine.GetLayout())
     {
-      textUpdateInfo.mCharacterIndex             = 0;
-      textUpdateInfo.mNumberOfCharactersToRemove = textUpdateInfo.mPreviousNumberOfCharacters;
-      textUpdateInfo.mNumberOfCharactersToAdd    = numberOfCharactersInModel + maxSizeOfNewText;
-      textUpdateInfo.mClearAll                   = true;
+      textUpdateInfo.SetFullUpdate(static_cast<Length>(modifyText.Count()));
     }
     else
     {
-      textUpdateInfo.mCharacterIndex = std::min(cursorIndex, textUpdateInfo.mCharacterIndex);
-      textUpdateInfo.mNumberOfCharactersToAdd += maxSizeOfNewText;
+      textUpdateInfo.AccumulateEdit(cursorIndex, 0u, maxSizeOfNewText);
     }
 
     // Update the cursor index.
     cursorIndex += maxSizeOfNewText;
+    eventData->CollapseSelection();
 
     DALI_LOG_INFO(gLogFilter, Debug::Verbose, "Inserted %d characters, new size %d new cursor %d\n", maxSizeOfNewText,
                   logicalModel->mText.Count(), eventData->mPrimaryCursorPosition);
   }
-  else if(COMMIT == type)
+  else
   {
-    // Empty or fully filtered commits still end composition. The previous
+    // Empty or fully filtered updates end composition. The previous
     // preedit must be removed before its origin and length are cleared.
     impl.ClearPreEditFlag();
   }
@@ -636,18 +611,53 @@ void Controller::TextUpdater::PasteText(Controller& controller, const std::strin
   }
 }
 
+namespace
+{
+/**
+ * @brief Checks whether a cluster can be deleted as source text.
+ * @param[in] impl The controller that owns the hidden input and replacement data.
+ * @param[in] cluster A non-empty cluster within the current text.
+ * @return False if any part of the cluster is masked or replaced for display.
+ */
+bool CanExpandDeletion(const Controller::Impl& impl, const CharacterRun& cluster)
+{
+  const CharacterIndex start = cluster.characterIndex;
+  const CharacterIndex end   = start + cluster.numberOfCharacters;
+  if(impl.mHiddenInput)
+  {
+    const auto mode  = impl.mHiddenInput->GetMode();
+    const auto count = impl.mHiddenInput->GetSubstituteCount();
+    if(mode != HiddenText::Mode::NONE && !(mode == HiddenText::Mode::HIDE_COUNT && start >= count) &&
+       !(mode == HiddenText::Mode::SHOW_COUNT && end <= count))
+    {
+      return false;
+    }
+  }
+  if(impl.HasValidReplacementSource())
+  {
+    for(const auto& run : impl.GetReplacementSourceSnapshot().runs)
+    {
+      const auto&    range    = run.logicalCharacterRange;
+      const uint64_t rangeEnd = static_cast<uint64_t>(range.characterIndex) + range.numberOfCharacters;
+      if(range.characterIndex < end && start < rangeEnd)
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+} // namespace
+
 bool Controller::TextUpdater::RemoveText(Controller& controller, int cursorOffset, int numberOfCharacters,
                                          UpdateInputStyleType type, bool isDeletingPreEdit)
 {
-  bool removed   = false;
-  bool removeAll = false;
-
   Controller::Impl& impl      = *controller.mImpl;
   EventData*&       eventData = impl.mEventData;
 
-  if(nullptr == eventData)
+  if(nullptr == eventData || numberOfCharacters <= 0)
   {
-    return removed;
+    return false;
   }
 
   ModelPtr&        model        = impl.mModel;
@@ -665,85 +675,87 @@ bool Controller::TextUpdater::RemoveText(Controller& controller, int cursorOffse
     Vector<Character>& currentText         = logicalModel->mText;
     CharacterIndex&    previousCursorIndex = eventData->mPrimaryCursorPosition;
 
-    CharacterIndex cursorIndex = 0;
+    const Length count = static_cast<Length>(currentText.Count());
 
-    // Validate the cursor position & number of characters
-    if((static_cast<int>(eventData->mPrimaryCursorPosition) + cursorOffset) >= 0)
+    const bool selecting = (eventData->mState == EventData::SELECTING) || (eventData->mState == EventData::SELECTION_HANDLE_PANNING);
+    // Use the same cursor that GET_SURROUNDING reports for a selection.
+    const CharacterIndex cursor = impl.GetLogicalCursorPosition();
+    if(count == 0u || cursor > count)
     {
-      cursorIndex = eventData->mPrimaryCursorPosition + cursorOffset;
+      return false;
     }
 
-    const CharacterIndex requestedCursorIndex = cursorIndex;
-    const int            requestedCount       = numberOfCharacters;
+    // Check the signed IME offset before converting to a character index.
+    const int64_t start = isDeletingPreEdit ? eventData->mPreEditStartPosition : static_cast<int64_t>(cursor) + cursorOffset;
+    CharacterRun  deletion;
+    if(start >= 0 && start + numberOfCharacters <= count)
+    {
+      deletion = {static_cast<CharacterIndex>(start), static_cast<Length>(numberOfCharacters)};
+    }
+    else
+    {
+      // Some IMEs clear all with a sentinel or with the UTF-8 byte length from the start.
+      const bool clearAll = numberOfCharacters == INT_MAX &&
+                            (cursorOffset == -INT_MAX / 2 || cursorOffset == INT_MIN / 2);
+      const bool byteLength = start == 0 &&
+                              static_cast<Length>(numberOfCharacters) == GetNumberOfUtf8Bytes(currentText.Begin(), count);
+      if(isDeletingPreEdit || (!clearAll && !byteLength))
+      {
+        return false;
+      }
+      deletion = {0u, count};
+    }
+
     if(impl.HasValidReplacementSource())
     {
-      CharacterRun normalized = ReplacementEditNormalizer::NormalizeDeletion(
-        impl.GetReplacementSourceSnapshot().runs,
-        CharacterRun{cursorIndex, static_cast<Length>(std::max(numberOfCharacters, 0))},
-        static_cast<Dali::Ui::Text::Length>(currentText.Count()));
-      cursorIndex        = normalized.characterIndex;
-      numberOfCharacters = static_cast<int>(normalized.numberOfCharacters);
-    }
-    const bool replacementNormalized = cursorIndex != requestedCursorIndex || numberOfCharacters != requestedCount;
-
-    // Handle Emoji clustering for cursor handling
-    //  Deletion case: this is handling the deletion cases when the cursor is before or after Emoji
-    //   - Before: when use delete key and cursor is before Emoji (cursorOffset = -1)
-    //   - After: when use backspace key and cursor is after Emoji (cursorOffset = 0)
-
-    const Script script = logicalModel->GetScript(cursorIndex);
-    if(!replacementNormalized && !visualModel->mGlyphs.Empty() && (numberOfCharacters == 1u) && (IsOneOfEmojiScripts(script)))
-    {
-      // TODO: Use this clustering for Emoji cases only. This needs more testing to generalize to all scripts.
-      CharacterRun emojiClusteredCharacters =
-        RetrieveClusteredCharactersOfCharacterIndex(visualModel, logicalModel, cursorIndex);
-      Length actualNumberOfCharacters = emojiClusteredCharacters.numberOfCharacters;
-
-      // Set cursorIndex at the first characterIndex of clustred Emoji
-      cursorIndex = emojiClusteredCharacters.characterIndex;
-
-      numberOfCharacters = actualNumberOfCharacters;
-    }
-
-    if(!replacementNormalized && !visualModel->mGlyphs.Empty() && HasLigatureMustBreak(script) && cursorOffset == 0) // delete key.
-    {
-      GlyphIndex glyphIndex               = *(visualModel->mCharactersToGlyph.Begin() + cursorIndex);
-      Length     actualNumberOfCharacters = *(visualModel->mCharactersPerGlyph.Begin() + glyphIndex);
-      if(actualNumberOfCharacters == 2u &&
-         TextAbstraction::IsCombiningDiacriticalMarks(*(currentText.Begin() + cursorIndex + 1u)))
+      const CharacterRun normalized = ReplacementEditNormalizer::NormalizeDeletion(impl.GetReplacementSourceSnapshot().runs, deletion, count);
+      if(isDeletingPreEdit && (normalized.characterIndex != deletion.characterIndex ||
+                               normalized.numberOfCharacters != deletion.numberOfCharacters))
       {
-        numberOfCharacters = 2u;
+        return false;
+      }
+      deletion = normalized;
+    }
+
+    // Both keys and the IME may delete a single adjacent character. Never
+    // expand explicit composition ranges, distant requests or partial edits.
+    if(!selecting && !isDeletingPreEdit && !eventData->mPreEditFlag && deletion.numberOfCharacters == 1u &&
+       (cursorOffset == 0 || cursorOffset == -1) && impl.HasCurrentMapping(*model))
+    {
+      const CharacterIndex index  = deletion.characterIndex;
+      const Script         script = logicalModel->GetScript(index);
+      const GlyphIndex     glyph  = visualModel->mCharactersToGlyph[index];
+      if(IsOneOfEmojiScripts(script))
+      {
+        const auto cluster = RetrieveClusteredCharactersOfCharacterIndex(visualModel, logicalModel, index);
+        if(cluster.numberOfCharacters > 1u &&
+           ((cursorOffset == 0 && cluster.characterIndex == index) || (cursorOffset == -1 && cluster.GetEndCharacterIndex() == index)) &&
+           CanExpandDeletion(impl, cluster))
+        {
+          deletion = cluster;
+        }
+      }
+      else if(cursorOffset == 0 && HasLigatureMustBreak(script) && glyph < visualModel->mGlyphs.Count() &&
+              visualModel->mGlyphsToCharacters[glyph] == index && visualModel->mCharactersPerGlyph[glyph] == 2u &&
+              count - index >= 2u && TextAbstraction::IsCombiningDiacriticalMarks(currentText[index + 1u]) &&
+              CanExpandDeletion(impl, {index, 2u}))
+      {
+        deletion.numberOfCharacters = 2u;
       }
     }
 
-    if((cursorIndex + numberOfCharacters) > currentText.Count())
-    {
-      numberOfCharacters = static_cast<int32_t>(currentText.Count() - cursorIndex);
-    }
-
-    if((cursorIndex == 0) && (currentText.Count() - numberOfCharacters == 0))
-    {
-      removeAll = true;
-    }
-
+    CharacterIndex  cursorIndex    = deletion.characterIndex;
+    const Length    length         = deletion.numberOfCharacters;
     TextUpdateInfo& textUpdateInfo = impl.mTextUpdateInfo;
-
-    if(eventData->mPreEditFlag || removeAll || // If the preedit flag is enabled, it means two (or more) of them came
-                                               // together i.e. when two keys have been pressed at the same time.
-       ((cursorIndex + numberOfCharacters) <= textUpdateInfo.mPreviousNumberOfCharacters))
+    if(cursorIndex < count && length != 0u && length <= count - cursorIndex && length <= INT_MAX)
     {
-      // Mark the paragraphs to be updated.
       if(Layout::Engine::SINGLE_LINE_BOX == impl.mLayoutEngine.GetLayout())
       {
-        textUpdateInfo.mCharacterIndex             = 0;
-        textUpdateInfo.mNumberOfCharactersToRemove = textUpdateInfo.mPreviousNumberOfCharacters;
-        textUpdateInfo.mNumberOfCharactersToAdd    = textUpdateInfo.mPreviousNumberOfCharacters - numberOfCharacters;
-        textUpdateInfo.mClearAll                   = true;
+        textUpdateInfo.SetFullUpdate(count - length);
       }
       else
       {
-        textUpdateInfo.mCharacterIndex = std::min(cursorIndex, textUpdateInfo.mCharacterIndex);
-        textUpdateInfo.mNumberOfCharactersToRemove += numberOfCharacters;
+        textUpdateInfo.AccumulateEdit(cursorIndex, length, 0u);
       }
 
       // Update the input style and remove the text's style before removing the text.
@@ -773,9 +785,7 @@ bool Controller::TextUpdater::RemoveText(Controller& controller, int cursorOffse
         }
       }
 
-      // If the number of current text and the number of characters to be deleted are same,
-      // it means all texts should be removed and all Preedit variables should be initialized.
-      if(removeAll)
+      if(length == count)
       {
         impl.ClearPreEditFlag();
         if(!isDeletingPreEdit)
@@ -785,24 +795,18 @@ bool Controller::TextUpdater::RemoveText(Controller& controller, int cursorOffse
       }
 
       // Updates the text style runs by removing characters. Runs with no characters are removed.
-      impl.PrepareEditableTextEdit(cursorIndex, numberOfCharacters, 0u);
-      logicalModel->UpdateTextStyleRuns(cursorIndex, -numberOfCharacters);
+      impl.PrepareEditableTextEdit(cursorIndex, length, 0u);
+      logicalModel->UpdateTextStyleRuns(cursorIndex, -static_cast<int>(length));
 
-      // Remove the characters.
-      Vector<Character>::Iterator first = currentText.Begin() + cursorIndex;
-      Vector<Character>::Iterator last  = first + numberOfCharacters;
-
-      if(NULL != impl.mEditableControlInterface)
+      if(!isDeletingPreEdit && impl.mEditableControlInterface)
       {
         std::string utf8;
-        Utf32ToUtf8(first, numberOfCharacters, utf8);
-        if(!isDeletingPreEdit)
-        {
-          impl.mEditableControlInterface->TextDeleted(cursorIndex, numberOfCharacters, utf8);
-        }
+        Utf32ToUtf8(currentText.Begin() + cursorIndex, length, utf8);
+        impl.mEditableControlInterface->TextDeleted(cursorIndex, length, utf8);
       }
 
-      currentText.Erase(first, last);
+      auto first = currentText.Begin() + cursorIndex;
+      currentText.Erase(first, first + length);
 
       if(nullptr != impl.mEditableControlInterface)
       {
@@ -811,6 +815,15 @@ bool Controller::TextUpdater::RemoveText(Controller& controller, int cursorOffse
 
       // Cursor position retreat
       previousCursorIndex = cursorIndex;
+      if(selecting)
+      {
+        // The selection refers to the old text. Collapse it before the next IME request.
+        impl.SetTextSelectionRange(&cursorIndex, &cursorIndex);
+      }
+      else
+      {
+        eventData->CollapseSelection();
+      }
 
       eventData->mScrollAfterDelete = true;
 
@@ -819,14 +832,13 @@ bool Controller::TextUpdater::RemoveText(Controller& controller, int cursorOffse
         impl.ChangeState(EventData::EDITING);
       }
 
-      DALI_LOG_INFO(gLogFilter, Debug::General, "Controller::RemoveText %p removed %d\n", &controller,
-                    numberOfCharacters);
-      removeAll = false;
-      removed   = true;
+      DALI_LOG_INFO(gLogFilter, Debug::General, "Controller::RemoveText %p removed %u\n", &controller,
+                    length);
+      return true;
     }
   }
 
-  return removed;
+  return false;
 }
 
 bool Controller::TextUpdater::RemoveSelectedText(Controller& controller)
@@ -870,6 +882,26 @@ void Controller::TextUpdater::ResetText(Controller& controller)
     impl.InvalidateReplacementRenderState();
   }
   impl.ClearEndEllipsisResult();
+
+  EventData* eventData = impl.mEventData;
+  if(nullptr != eventData)
+  {
+    // If popup shown then hide it by switching to Editing state
+    const bool selecting = eventData->mState == EventData::SELECTING || eventData->mState == EventData::SELECTION_HANDLE_PANNING;
+    if(selecting || (EventData::EDITING_WITH_POPUP == eventData->mState) ||
+       (EventData::EDITING_WITH_GRAB_HANDLE == eventData->mState) ||
+       (EventData::EDITING_WITH_PASTE_POPUP == eventData->mState))
+    {
+      if(impl.mSelectableControlInterface && selecting)
+      {
+        impl.mSelectableControlInterface->SelectionChanged(
+          eventData->mLeftSelectionPosition, eventData->mRightSelectionPosition, eventData->mPrimaryCursorPosition,
+          eventData->mPrimaryCursorPosition);
+      }
+
+      impl.ChangeState(EventData::EDITING);
+    }
+  }
 
   // Reset buffers.
   logicalModel->mText.Clear();

@@ -77,9 +77,7 @@ void Controller::InputProperties::SetInputColor(Controller& controller, const Ve
         colorRun.characterRun.characterIndex     = startOfSelectedText;
         colorRun.characterRun.numberOfCharacters = lengthOfSelectedText;
 
-        controller.mImpl->mTextUpdateInfo.mCharacterIndex             = startOfSelectedText;
-        controller.mImpl->mTextUpdateInfo.mNumberOfCharactersToRemove = lengthOfSelectedText;
-        controller.mImpl->mTextUpdateInfo.mNumberOfCharactersToAdd    = lengthOfSelectedText;
+        controller.mImpl->mTextUpdateInfo.AccumulateEdit(startOfSelectedText, lengthOfSelectedText, lengthOfSelectedText);
       }
       else
       {

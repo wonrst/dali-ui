@@ -26,27 +26,29 @@
 #include <dali-ui-foundation/internal/text/rendering/text-typesetter.h>
 #include <dali-ui-foundation/internal/text/rendering/view-model.h>
 #include <dali-ui-foundation/internal/text/segmentation.h>
+#include <dali-ui-foundation/public-api/text/styled-text/image-span.h>
+#include <dali-ui-foundation/public-api/text/styled-text/styled-text-builder.h>
+#include <dali-ui-foundation/public-api/text/styled-text/underline-span.h>
 #include <dali-ui-test-suite-utils.h>
 #include <dali-ui/ui-async-task-manager.h>
+#include <dali-ui/ui-text-abstraction.h>
+#include <dali.h>
 #include <dali/integration-api/adaptor-framework/input-method-context-integ.h>
 #include <dali/integration-api/debug.h>
-#include <dali.h>
+#include <cstdint>
+#include <initializer_list>
 #include <vector>
 
 using namespace Dali;
 using namespace Dali::Ui;
 namespace Dali::Integration::InputMethodContext
 {
-std::vector<PreeditStyle> gTestPreeditStyles;
+std::vector<PreeditAttributeData> gTestPreeditStyles;
 
 void GetPreeditStyle(Dali::InputMethodContext, PreEditAttributeDataContainer& attrs)
 {
-  for(auto style : gTestPreeditStyles)
+  for(const auto& attribute : gTestPreeditStyles)
   {
-    PreeditAttributeData attribute;
-    attribute.preeditType = style;
-    attribute.startIndex = 0u;
-    attribute.endIndex = 1u;
     attrs.PushBack(attribute);
   }
 }
@@ -54,6 +56,57 @@ void GetPreeditStyle(Dali::InputMethodContext, PreEditAttributeDataContainer& at
 
 namespace
 {
+namespace TestIme = Dali::Integration::InputMethodContext;
+
+class ScopedPreeditStyles
+{
+public:
+  explicit ScopedPreeditStyles(std::initializer_list<TestIme::PreeditStyle> styles, unsigned int length = 1u)
+  {
+    for(auto style : styles)
+    {
+      TestIme::PreeditAttributeData attribute{};
+      attribute.preeditType = style;
+      attribute.startIndex  = 0u;
+      attribute.endIndex    = length;
+      mPrevious.push_back(attribute);
+    }
+    mPrevious.swap(TestIme::gTestPreeditStyles);
+  }
+
+  ~ScopedPreeditStyles()
+  {
+    mPrevious.swap(TestIme::gTestPreeditStyles);
+  }
+
+  ScopedPreeditStyles(const ScopedPreeditStyles&)            = delete;
+  ScopedPreeditStyles& operator=(const ScopedPreeditStyles&) = delete;
+
+private:
+  std::vector<TestIme::PreeditAttributeData> mPrevious;
+};
+
+/**
+ * @brief Creates a focused controller with an initial layout for editing.
+ * @param[in] context The test input method context.
+ * @param[in] text The initial text.
+ * @param[in] size The size used for layout.
+ * @param[in] multiLine Whether to use the editor layout.
+ * @return The initialized controller.
+ */
+Text::ControllerPtr NewInputController(InputMethodContext& context, const std::string& text, const Size& size,
+                                       bool multiLine = false)
+{
+  auto controller = Text::Controller::New();
+  auto decorator  = Text::Decorator::New(*controller, *controller);
+  controller->EnableTextInput(decorator, context);
+  controller->SetMultiLineEnabled(multiLine);
+  controller->SetText(text);
+  controller->KeyboardFocusGainEvent();
+  controller->Relayout(size);
+  return controller;
+}
+
 struct HiddenTextObserver : public Text::HiddenText::Observer
 {
   void DisplayTimeExpired() override
@@ -481,18 +534,16 @@ int UtcDaliTextControllerPreeditStyleModelUpdateP(void)
   controller->SetText("preedit!");
   impl.mEventData->mPreEditFlag = true;
   impl.mEventData->mPreEditLength = 8u;
+  impl.mEventData->mPreEditStyleLength    = 8u;
   impl.mEventData->mPrimaryCursorPosition = 8u;
-  Dali::Integration::InputMethodContext::gTestPreeditStyles = {
-    Dali::Integration::InputMethodContext::PreeditStyle::UNDERLINE,
-    Dali::Integration::InputMethodContext::PreeditStyle::REVERSE,
-    Dali::Integration::InputMethodContext::PreeditStyle::HIGHLIGHT,
-    Dali::Integration::InputMethodContext::PreeditStyle::CUSTOM_PLATFORM_STYLE_1,
-    Dali::Integration::InputMethodContext::PreeditStyle::CUSTOM_PLATFORM_STYLE_2,
-    Dali::Integration::InputMethodContext::PreeditStyle::CUSTOM_PLATFORM_STYLE_3,
-    Dali::Integration::InputMethodContext::PreeditStyle::CUSTOM_PLATFORM_STYLE_4
-  };
+  ScopedPreeditStyles attributes({TestIme::PreeditStyle::UNDERLINE,
+                                  TestIme::PreeditStyle::REVERSE,
+                                  TestIme::PreeditStyle::HIGHLIGHT,
+                                  TestIme::PreeditStyle::CUSTOM_PLATFORM_STYLE_1,
+                                  TestIme::PreeditStyle::CUSTOM_PLATFORM_STYLE_2,
+                                  TestIme::PreeditStyle::CUSTOM_PLATFORM_STYLE_3,
+                                  TestIme::PreeditStyle::CUSTOM_PLATFORM_STYLE_4});
   controller->Relayout(Size(240.0f, 60.0f));
-  Dali::Integration::InputMethodContext::gTestPreeditStyles.clear();
   DALI_TEST_CHECK(impl.mModel->mVisualModel->mUnderlineRuns.Count() >= 1u);
   DALI_TEST_CHECK(impl.mModel->mLogicalModel->mBackgroundColorRuns.Count() >= 1u);
   END_TEST;
@@ -939,5 +990,627 @@ int UtcDaliTextControllerTapAndPopupSelectionP(void)
   Text::ControllerPtr withoutInput = Text::Controller::New();
   static_cast<TextSelectionPopupCallbackInterface&>(*withoutInput).TextPopupButtonTouched(
     Text::InputCommandType::NONE);
+  END_TEST;
+}
+
+int UtcDaliTextInputSingleLineInsertDeleteBeforeLayoutP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  auto               controller = NewInputController(context, "abcdef", size);
+  controller->SetPrimaryCursorPosition(1u, true);
+
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "x", 0, 1));
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", -1, 1));
+  controller->Relayout(size);
+
+  std::string text;
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, std::string("abcdef"), TEST_LOCATION);
+  DALI_TEST_EQUALS(controller->GetPrimaryCursorPosition(), 1u, TEST_LOCATION);
+  auto& impl = Text::Controller::Impl::GetImplementation(*controller);
+  DALI_TEST_EQUALS(impl.mModel->mVisualModel->mCharactersToGlyph.Count(), 6u, TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputEditsAcrossParagraphsBeforeLayoutP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 160.f);
+  auto               controller = NewInputController(context, "ab\ncdef\ngh", size, true);
+
+  controller->SetPrimaryCursorPosition(1u, true);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "x", 0, 1));
+  controller->SetPrimaryCursorPosition(10u, true);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "y", 0, 1));
+  controller->Relayout(size);
+
+  std::string text;
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, std::string("axb\ncdef\ngyh"), TEST_LOCATION);
+  auto&       impl       = Text::Controller::Impl::GetImplementation(*controller);
+  const auto& paragraphs = impl.mModel->mLogicalModel->mParagraphInfo;
+  DALI_TEST_EQUALS(paragraphs.Count(), 3u, TEST_LOCATION);
+  DALI_TEST_EQUALS(paragraphs[1].characterRun.characterIndex, 4u, TEST_LOCATION);
+  DALI_TEST_EQUALS(paragraphs[1].characterRun.numberOfCharacters, 5u, TEST_LOCATION);
+  DALI_TEST_EQUALS(paragraphs[2].characterRun.characterIndex, 9u, TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputRejectInvalidDeleteRangeP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  const std::string  original   = "abe\u0301xyz";
+  auto               controller = NewInputController(context, original, size);
+  controller->SetPrimaryCursorPosition(2u, true);
+
+  const auto checkRejected = [&](int offset, int count)
+  {
+    controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", offset, count));
+    std::string text;
+    controller->GetText(text);
+    DALI_TEST_EQUALS(text, original, TEST_LOCATION);
+    DALI_TEST_EQUALS(controller->GetPrimaryCursorPosition(), 2u, TEST_LOCATION);
+    DALI_TEST_CHECK(Text::Controller::Impl::GetImplementation(*controller).mModifyEvents.Empty());
+  };
+  checkRejected(0, 0);
+  checkRejected(0, -1);
+  checkRejected(-3, 1);
+  checkRejected(INT32_MAX, 1);
+
+  // An excessive length alone is not a clear-all request.
+  checkRejected(0, INT32_MAX);
+  checkRejected(-3, 10);
+  checkRejected(-2, 99);
+
+  // A positive request must still be honored.
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", -1, 1));
+  std::string text;
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, std::string("ae\u0301xyz"), TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputSurroundingClearAllP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  auto               controller = NewInputController(context, "a\uAC00cd", size);
+  auto&              impl       = Text::Controller::Impl::GetImplementation(*controller);
+  controller->SetPrimaryCursorPosition(2u, true);
+
+  // A full clear shows the placeholder. A subsequent delete must leave it alone.
+  controller->SetPlaceholderText(Text::Controller::PLACEHOLDER_TYPE_ACTIVE, "hint");
+  controller->SetPlaceholderText(Text::Controller::PLACEHOLDER_TYPE_INACTIVE, "hint");
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", INT32_MIN / 2, INT32_MAX));
+  controller->Relayout(size);
+  DALI_TEST_EQUALS(controller->GetNumberOfCharacters(), 0u, TEST_LOCATION);
+  DALI_TEST_EQUALS(controller->GetPrimaryCursorPosition(), 0u, TEST_LOCATION);
+  DALI_TEST_CHECK(impl.IsShowingPlaceholderText());
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", 0, 1));
+  DALI_TEST_CHECK(impl.IsShowingPlaceholderText());
+  DALI_TEST_CHECK(impl.mModifyEvents.Empty());
+  END_TEST;
+}
+
+int UtcDaliTextInputDeleteWholePreeditThenCommitP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  auto               controller = NewInputController(context, "abXYcd", size);
+  controller->SetPrimaryCursorPosition(2u, true);
+
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::PRE_EDIT, "x", 0, 1));
+  controller->Relayout(size);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", -1, 1));
+  controller->Relayout(size);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "Z", 0, 1));
+
+  std::string text;
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, std::string("abZXYcd"), TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputShortenedPreeditUnderlineP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  auto               controller = NewInputController(context, "", size);
+  auto               builder    = Text::StyledTextBuilder::New("abcd");
+  DALI_TEST_CHECK(builder.SetSpan(Text::UnderlineSpan::New(Text::Underline()), 0u, 1u));
+  controller->SetStyledText(builder.Build());
+  controller->Relayout(size);
+  controller->SetPrimaryCursorPosition(2u, true);
+  ScopedPreeditStyles underline({TestIme::PreeditStyle::UNDERLINE}, 3u);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::PRE_EDIT, "xyz", 0, 3));
+  controller->Relayout(size);
+  const auto& runs = Text::Controller::Impl::GetImplementation(*controller).mModel->mVisualModel->mUnderlineRuns;
+  DALI_TEST_EQUALS(runs.Count(), 2u, TEST_LOCATION);
+
+  // The previous attribute would now underline the committed 'c'.
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", -2, 1));
+  controller->Relayout(size);
+  std::string text;
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, std::string("abxzcd"), TEST_LOCATION);
+  // Only the original underline on 'a' should remain.
+  DALI_TEST_EQUALS(runs.Count(), 1u, TEST_LOCATION);
+  DALI_TEST_EQUALS(runs[0u].glyphRun.glyphIndex, 0u, TEST_LOCATION);
+  DALI_TEST_EQUALS(runs[0u].glyphRun.numberOfGlyphs, 1u, TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputDeletedPreeditAttributeP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  auto               controller = NewInputController(context, "abcd", size);
+  controller->SetPrimaryCursorPosition(2u, true);
+  ScopedPreeditStyles reverse({TestIme::PreeditStyle::REVERSE});
+  const auto&         logical = *Text::Controller::Impl::GetImplementation(*controller).mModel->mLogicalModel;
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::PRE_EDIT, "xyz", 0, 3));
+  controller->Relayout(size);
+  DALI_TEST_EQUALS(logical.mBackgroundColorRuns.Count(), 1u, TEST_LOCATION);
+
+  // Removing the highlighted 'x' must not transfer its attribute to 'y'.
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", -3, 1));
+  controller->Relayout(size);
+  DALI_TEST_CHECK(logical.mBackgroundColorRuns.Empty());
+  DALI_TEST_CHECK(logical.mColorRuns.Empty());
+
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::PRE_EDIT, "tu", 0, 2));
+  controller->Relayout(size);
+  DALI_TEST_EQUALS(logical.mBackgroundColorRuns.Count(), 1u, TEST_LOCATION);
+  DALI_TEST_EQUALS(logical.mBackgroundColorRuns[0u].characterRun.characterIndex, 2u, TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputDeleteBeforePreeditOriginP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  auto               controller = NewInputController(context, "abcdWXYZ", size);
+  controller->SetPrimaryCursorPosition(4u, true);
+
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::PRE_EDIT, "123", 0, 3));
+  controller->Relayout(size);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", -6, 2));
+  {
+    ScopedPreeditStyles underline({TestIme::PreeditStyle::UNDERLINE});
+    controller->Relayout(size);
+  }
+
+  auto&       impl  = Text::Controller::Impl::GetImplementation(*controller);
+  const auto& lines = impl.mModel->mVisualModel->mUnderlineRuns;
+  DALI_TEST_CHECK(lines.Count() >= 1u);
+  DALI_TEST_EQUALS(lines[lines.Count() - 1u].glyphRun.glyphIndex, 2u, TEST_LOCATION);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "Z", 0, 1));
+  std::string text;
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, std::string("adZWXYZ"), TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputPreeditInsideMappedPairP(void)
+{
+  UiTestApplication application;
+  auto              shaping = TextAbstraction::Shaping::Get();
+  TextAbstraction::SetTestLigature(shaping, 0x1F1F0u, 0x1F1F7u);
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  const std::string  original   = "ab\U0001F1F0\U0001F1F7cd";
+  auto               controller = NewInputController(context, original, size);
+  controller->SetPrimaryCursorPosition(2u, true);
+
+  const auto& impl = Text::Controller::Impl::GetImplementation(*controller);
+  DALI_TEST_EQUALS(impl.mModel->mVisualModel->mGlyphs.Count(), 5u, TEST_LOCATION);
+
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::PRE_EDIT, "x", 0, 1));
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::PRE_EDIT, "", 0, 0));
+
+  std::string text;
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, original, TEST_LOCATION);
+  DALI_TEST_EQUALS(controller->GetPrimaryCursorPosition(), 2u, TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputDoNotReuseEqualLengthMappingP(void)
+{
+  UiTestApplication application;
+  auto              shaping = TextAbstraction::Shaping::Get();
+  TextAbstraction::SetTestLigature(shaping, 0x1F1F0u, 0x1F1F7u);
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  auto               controller = NewInputController(context, "ab\U0001F1F0\U0001F1F7cd", size);
+
+  const auto& visual = *Text::Controller::Impl::GetImplementation(*controller).mModel->mVisualModel;
+  DALI_TEST_EQUALS(visual.mGlyphs.Count(), 5u, TEST_LOCATION);
+
+  unsigned int start = 2u;
+  unsigned int end   = 4u;
+  controller->SetTextSelectionRange(&start, &end);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "xy", 0, 0));
+  controller->SetPrimaryCursorPosition(2u, true);
+  auto key = KeyEvent::New();
+  key.SetState(KeyEvent::DOWN);
+  key.SetKeyName("Delete");
+  key.SetKeyCode(Dali::DALI_KEY_DELETE);
+  controller->KeyEvent(key);
+
+  std::string text;
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, std::string("abycd"), TEST_LOCATION);
+  controller->Relayout(size);
+  DALI_TEST_EQUALS(visual.mCharactersToGlyph.Count(), 5u, TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputPendingAppendAcrossZeroSizeP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 120.f);
+  auto               controller = NewInputController(context, "abc\n", size, true);
+  controller->SetPrimaryCursorPosition(4u, true);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "xy", 0, 0));
+  controller->SetPrimaryCursorPosition(5u, true);
+  controller->Relayout(Size(0.f, 0.f));
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", 0, 1));
+  auto& impl = Text::Controller::Impl::GetImplementation(*controller);
+  DALI_TEST_EQUALS(impl.mTextUpdateInfo.mNumberOfCharactersToAdd, 1u, TEST_LOCATION);
+  DALI_TEST_EQUALS(impl.mTextUpdateInfo.mNumberOfCharactersToRemove, 0u, TEST_LOCATION);
+  controller->Relayout(size);
+  std::string text;
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, std::string("abc\nx"), TEST_LOCATION);
+  DALI_TEST_EQUALS(impl.mModel->mVisualModel->mCharactersToGlyph.Count(), 5u, TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputSurroundingClusterAtCursorP(void)
+{
+  UiTestApplication application;
+  auto              shaping = TextAbstraction::Shaping::Get();
+  TextAbstraction::SetTestLigature(shaping, 0x1F1F0u, 0x1F1F7u);
+  const Size size(240.f, 60.f);
+  for(unsigned int caret : {1u, 2u, 3u, 4u})
+  {
+    InputMethodContext context;
+    auto               controller = NewInputController(context, "a\U0001F1F0\U0001F1F7b", size);
+    controller->SetPrimaryCursorPosition(caret, true);
+
+    const auto& visual = *Text::Controller::Impl::GetImplementation(*controller).mModel->mVisualModel;
+    DALI_TEST_EQUALS(visual.mGlyphs.Count(), 3u, TEST_LOCATION);
+
+    const int offset = caret == 4u ? -3 : (caret == 1u ? 0 : -1);
+    controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", offset, 1));
+    std::string text;
+    controller->GetText(text);
+    const std::string expected = (caret == 1u || caret == 3u) ? "ab" : "a\U0001F1F7b";
+    DALI_TEST_EQUALS(text, expected, TEST_LOCATION);
+    DALI_TEST_EQUALS(controller->GetPrimaryCursorPosition(), 1u, TEST_LOCATION);
+  }
+  END_TEST;
+}
+
+int UtcDaliTextInputPreeditUnderlineInsideClusterP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  auto               shaping = TextAbstraction::Shaping::Get();
+  TextAbstraction::SetTestLigature(shaping, 'f', 'i');
+  auto controller = NewInputController(context, "fi", size);
+  controller->SetPrimaryCursorPosition(2u, true);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::PRE_EDIT, "fi", 0, 2));
+
+  auto&       impl   = Text::Controller::Impl::GetImplementation(*controller);
+  const auto& visual = *impl.mModel->mVisualModel;
+  {
+    // A style-only update must ignore the mapping from before composition.
+    ScopedPreeditStyles valid({TestIme::PreeditStyle::UNDERLINE});
+    impl.UpdateModel(Text::Controller::COLOR);
+    DALI_TEST_CHECK(visual.mUnderlineRuns.Empty());
+  }
+  {
+    ScopedPreeditStyles invalid({TestIme::PreeditStyle::UNDERLINE}, 3u);
+    controller->Relayout(size);
+    DALI_TEST_CHECK(visual.mUnderlineRuns.Empty());
+  }
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::PRE_EDIT, "fi", 0, 2));
+  // The one-character attribute ends inside the second ligature.
+  ScopedPreeditStyles underline({TestIme::PreeditStyle::UNDERLINE});
+  controller->Relayout(size);
+  DALI_TEST_EQUALS(visual.mGlyphs.Count(), 2u, TEST_LOCATION);
+  DALI_TEST_EQUALS(visual.mUnderlineRuns.Count(), 1u, TEST_LOCATION);
+  DALI_TEST_EQUALS(visual.mUnderlineRuns[0u].glyphRun.glyphIndex, 1u, TEST_LOCATION);
+  DALI_TEST_EQUALS(visual.mUnderlineRuns[0u].glyphRun.numberOfGlyphs, 1u, TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputImeSelectionBeforeLayoutP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  auto               controller = NewInputController(context, "abcd", size);
+  controller->SetPrimaryCursorPosition(2u, true);
+
+  // The next IME request is relative to the selection, even within a single frame.
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::SELECTION_SET, 1, 4));
+  const auto reply = controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::GET_SURROUNDING, "", 0, 0));
+  DALI_TEST_EQUALS(reply.cursorPosition, 1, TEST_LOCATION);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", 0, 3));
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "X", 0, 1));
+
+  // Processing the pending edits must preserve a later selection.
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::SELECTION_SET, 0, 2));
+  controller->Relayout(size);
+  // A range clamped to an empty interval must leave the selection intact.
+  controller->SelectText(2u, 3u);
+  DALI_TEST_EQUALS(controller->GetSelectedText(), std::string("aX"), TEST_LOCATION);
+
+  // A new text source must discard the selection in the old source.
+  controller->SetStyledText(Text::StyledTextBuilder::New("xy").Build());
+  const auto range = controller->GetTextSelectionRange();
+  DALI_TEST_EQUALS(range.first, range.second, TEST_LOCATION);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "Z", 0, 1));
+  std::string text;
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, std::string("xyZ"), TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputSelectionConsumedBeforeLayoutP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  auto               controller = NewInputController(context, "abcdef", size);
+
+  controller->SelectText(1u, 3u);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "", 0, 0));
+  // A subsequent cut must not use the consumed selection before layout.
+  std::string text;
+  Text::Controller::Impl::GetImplementation(*controller).RetrieveSelection(text, true);
+  DALI_TEST_CHECK(text.empty());
+
+  // Disabling new selections must not prevent an edit from clearing the old one.
+  controller->SelectText(1u, 3u);
+  controller->SetSelectionEnabled(false);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", 0, 1));
+  controller->Relayout(size);
+  controller->SetSelectionEnabled(true);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "X", 0, 1));
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, std::string("aXef"), TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputScrollToLogicalSelectionP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(80.f, 60.f);
+  auto               controller = NewInputController(context, std::string(120u, 'x'), size);
+  controller->SetPrimaryCursorPosition(0u, true);
+  controller->Relayout(size);
+  controller->SetPrimaryCursorPosition(120u, true);
+  controller->Relayout(size);
+  const auto& impl = Text::Controller::Impl::GetImplementation(*controller);
+  DALI_TEST_CHECK(impl.mModel->mScrollPosition.x < 0.f);
+
+  controller->SelectText(2u, 0u);
+  controller->Relayout(size);
+  DALI_TEST_EQUALS(impl.mModel->mScrollPosition.x, 0.f, 0.01f, TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputSurroundingDuringSelectionP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  auto               controller = NewInputController(context, "abcd", Size(240.f, 60.f));
+  uint32_t           start      = 1u;
+  uint32_t           end        = 3u;
+  controller->SetTextSelectionRange(&start, &end);
+  DALI_TEST_EQUALS(controller->GetSelectedText(), std::string("bc"), TEST_LOCATION);
+
+  // The IME receives the smaller selection endpoint even after reading the selection.
+  const auto reply = controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::GET_SURROUNDING, "", 0, 0));
+  DALI_TEST_EQUALS(reply.cursorPosition, 1, TEST_LOCATION);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", -1, 1));
+  DALI_TEST_CHECK(controller->GetSelectedText().empty());
+  DALI_TEST_EQUALS(controller->GetPrimaryCursorPosition(), 0u, TEST_LOCATION);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "X", 0, 1));
+  controller->Relayout(Size(240.f, 60.f));
+  std::string text;
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, std::string("Xbcd"), TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputPasswordRefreshesScriptsP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  auto               controller = NewInputController(context, "ab", size);
+  auto&              logical    = *Text::Controller::Impl::GetImplementation(*controller).mModel->mLogicalModel;
+  const auto         original   = logical.GetScript(0u);
+
+  controller->SetPasswordMaskCharacter(0x1F1F0u);
+  controller->SetPasswordMode(Text::PasswordMode::HIDE_ALL);
+  controller->Relayout(size);
+  const auto mask = logical.GetScript(0u);
+  DALI_TEST_CHECK(mask != original);
+
+  controller->SetPasswordMaskCharacter('*');
+  controller->Relayout(size);
+  DALI_TEST_CHECK(logical.GetScript(0u) != mask);
+
+  controller->SetPasswordMode(Text::PasswordMode::NONE);
+  controller->Relayout(size);
+  DALI_TEST_EQUALS(logical.GetScript(0u), original, TEST_LOCATION);
+
+  // The same flag glyph may represent a visible flag or a letter hidden by a mask.
+  auto shaping = TextAbstraction::Shaping::Get();
+  TextAbstraction::SetTestLigature(shaping, 0x1F1F0u, 0x1F1F7u);
+  controller->SetPasswordMaskCharacter(0x1F1F7u);
+  for(unsigned int visible : {1u, 2u})
+  {
+    controller->ShowFirstCharacters(visible);
+    controller->SetText(visible == 1u ? "\U0001F1F0b" : "\U0001F1F0\U0001F1F7");
+    controller->Relayout(size);
+    const auto& visual = *Text::Controller::Impl::GetImplementation(*controller).mModel->mVisualModel;
+    DALI_TEST_EQUALS(visual.mGlyphs.Count(), 1u, TEST_LOCATION);
+    controller->SetPrimaryCursorPosition(0u, true);
+    controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", 0, 1));
+    std::string text;
+    controller->GetText(text);
+    DALI_TEST_EQUALS(text, std::string(visible == 1u ? "b" : ""), TEST_LOCATION);
+  }
+  END_TEST;
+}
+
+int UtcDaliTextInputCursorScrollAfterColorChangeP(void)
+{
+  UiTestApplication application;
+  const Size        size(100.f, 60.f);
+  struct TapResult
+  {
+    float        scroll;
+    unsigned int cursor;
+  };
+  const auto moveAndTap = [&size](bool changeColor)
+  {
+    InputMethodContext context;
+    auto               controller = NewInputController(context, std::string(120u, 'x'), size);
+    controller->SetPrimaryCursorPosition(0u, true);
+    controller->Relayout(size);
+    if(changeColor)
+    {
+      controller->SetInputColor(Color::RED);
+    }
+    controller->SetPrimaryCursorPosition(120u, true);
+    const float scroll = Text::Controller::Impl::GetImplementation(*controller).mModel->mScrollPosition.x;
+    controller->TapEvent(1u, 15.f, 5.f);
+    controller->Relayout(size);
+    return TapResult{scroll, controller->GetPrimaryCursorPosition()};
+  };
+
+  const auto expected = moveAndTap(false);
+  const auto actual   = moveAndTap(true);
+  DALI_TEST_CHECK(expected.scroll < 0.f);
+  DALI_TEST_CHECK(expected.cursor < 120u);
+  DALI_TEST_EQUALS(actual.scroll, expected.scroll, 0.01f, TEST_LOCATION);
+  DALI_TEST_EQUALS(actual.cursor, expected.cursor, TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputCursorAnchorAfterMeasurementP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(100.f, 60.f);
+  const std::string  text(120u, 'x');
+  auto               controller = NewInputController(context, text, size);
+  auto&              impl       = Text::Controller::Impl::GetImplementation(*controller);
+
+  // Requesting the natural size between two cursor moves should preserve
+  // the same horizontal scroll position after the next layout.
+  const auto moveCursor = [&controller, &size, &impl](bool measure)
+  {
+    controller->SetPrimaryCursorPosition(110u, true);
+    controller->Relayout(size);
+    if(measure)
+    {
+      controller->GetNaturalSize(false);
+    }
+    controller->SetPrimaryCursorPosition(40u, true);
+    controller->Relayout(size);
+    return impl.mModel->mScrollPosition.x;
+  };
+
+  const float expected = moveCursor(false);
+  DALI_TEST_CHECK(expected < 0.f);
+  DALI_TEST_EQUALS(moveCursor(true), expected, 0.01f, TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputSelectionStyleAfterInsertP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 120.f);
+  auto               controller = NewInputController(context, "ab\ncd", size, true);
+  controller->SetPrimaryCursorPosition(1u, true);
+  controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::COMMIT, "X", 0, 1));
+  unsigned int start = 4u;
+  unsigned int end   = 6u;
+  controller->SetTextSelectionRange(&start, &end);
+  controller->SetInputFontFamily("Mock");
+  controller->SetInputFontWeight(TextAbstraction::FontWeight::BOLD);
+  controller->SetInputFontWidth(TextAbstraction::FontWidth::CONDENSED);
+  controller->SetInputFontSlant(TextAbstraction::FontSlant::ITALIC);
+  controller->Relayout(size);
+
+  auto&                             impl = Text::Controller::Impl::GetImplementation(*controller);
+  Ui::Integration::Text::InputStyle style;
+  const auto&                       paragraphs = impl.mModel->mLogicalModel->mParagraphInfo;
+  DALI_TEST_EQUALS(paragraphs.Count(), 2u, TEST_LOCATION);
+  DALI_TEST_EQUALS(paragraphs[1u].characterRun.characterIndex, 4u, TEST_LOCATION);
+  impl.mModel->mLogicalModel->RetrieveStyle(start, style);
+  DALI_TEST_EQUALS(style.familyName, std::string("Mock"), TEST_LOCATION);
+  DALI_TEST_EQUALS(style.weight, TextAbstraction::FontWeight::BOLD, TEST_LOCATION);
+  DALI_TEST_EQUALS(style.width, TextAbstraction::FontWidth::CONDENSED, TEST_LOCATION);
+  DALI_TEST_EQUALS(style.slant, TextAbstraction::FontSlant::ITALIC, TEST_LOCATION);
+
+  controller->SetTextSelectionRange(&start, &end);
+  std::string text;
+  impl.RetrieveSelection(text, true);
+  DALI_TEST_EQUALS(text, std::string("cd"), TEST_LOCATION);
+  controller->GetText(text);
+  DALI_TEST_EQUALS(text, std::string("aXb\n"), TEST_LOCATION);
+  END_TEST;
+}
+
+int UtcDaliTextInputDeleteCombiningMarkAndReplacementP(void)
+{
+  UiTestApplication  application;
+  InputMethodContext context;
+  const Size         size(240.f, 60.f);
+  auto               shaping = TextAbstraction::Shaping::Get();
+  TextAbstraction::SetTestLigature(shaping, 'e', 0x0301u);
+  auto controller = NewInputController(context, "", size);
+  for(unsigned int imageStart : {1u, 2u})
+  {
+    auto builder = Text::StyledTextBuilder::New("e\u0301XYZb");
+    DALI_TEST_CHECK(builder.SetSpan(Text::ImageSpan::New(Text::ImageAttributes("mock.png", Vector2(12.f, 12.f))), imageStart, 5u));
+    controller->SetStyledText(builder.Build());
+    controller->Relayout(size);
+
+    controller->SetPrimaryCursorPosition(0u, true);
+    controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", 0, 1));
+    std::string text;
+    controller->GetText(text);
+    // A replacement starting at the combining mark must survive the first delete.
+    DALI_TEST_EQUALS(text, std::string(imageStart == 1u ? "\u0301XYZb" : "XYZb"), TEST_LOCATION);
+    controller->Relayout(size);
+    controller->OnInputMethodContextEvent(context, TestIme::EventData(TestIme::DELETE_SURROUNDING, "", 0, 1));
+    controller->GetText(text);
+    DALI_TEST_EQUALS(text, std::string("b"), TEST_LOCATION);
+  }
   END_TEST;
 }

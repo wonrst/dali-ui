@@ -954,8 +954,11 @@ Controller::UpdateTextType Controller::Relayouter::Relayout(Controller& controll
       updateTextType = MODEL_UPDATED;
     }
 
-    // Clear the update info. This info will be set the next time the text is updated.
-    textUpdateInfo.Clear();
+    // A skipped layout has not consumed the edits. Keep their range for the next edit.
+    if(!impl.mEventData || impl.mModifyEvents.Empty())
+    {
+      textUpdateInfo.Clear();
+    }
 
     // Not worth to relayout if width or height is equal to zero.
     DALI_LOG_INFO(gLogFilter, Debug::Verbose, "<--Controller::Relayout (skipped)\n");

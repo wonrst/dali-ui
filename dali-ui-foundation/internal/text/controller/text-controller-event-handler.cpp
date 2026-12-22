@@ -23,6 +23,7 @@
 // INTERNAL INCLUDES
 #include <dali-ui-foundation/integration-api/text/text-editable-control-interface.h>
 #include <dali-ui-foundation/internal/text/controller/text-controller-event-handler.h>
+#include <dali-ui-foundation/internal/text/controller/text-controller-impl-event-handler.h>
 #include <dali-ui-foundation/internal/text/controller/text-controller-impl.h>
 #include <dali-ui-foundation/internal/text/controller/text-controller-placeholder-handler.h>
 #include <dali-ui-foundation/internal/text/controller/text-controller-text-updater.h>
@@ -50,6 +51,34 @@ namespace Ui
 {
 namespace Text
 {
+namespace
+{
+// An edit can follow a selection before layout. Keep interactions that need
+// geometry or are still waiting for focus in their original queue order.
+bool CanApplyLogicalSelection(const Controller::Impl& impl)
+{
+  const auto& data = *impl.mEventData;
+  return data.mSelectionEnabled && data.mState != EventData::INACTIVE && data.mEventQueue.empty() && impl.IsShowingRealText();
+}
+
+void ApplyLogicalSelection(Controller::Impl& impl, uint32_t start, uint32_t end)
+{
+  // A range clamped to the end of the text selects nothing.
+  const auto length = impl.mModel->mLogicalModel->mText.Count();
+  if(start >= length && end >= length)
+  {
+    return;
+  }
+
+  impl.SetTextSelectionRange(&start, &end);
+  auto& data                  = *impl.mEventData;
+  data.mPrimaryCursorPosition = data.mRightSelectionPosition;
+  // Scroll to the handles even if an earlier edit requested a cursor update.
+  data.mUpdateCursorPosition      = false;
+  data.mScrollAfterUpdatePosition = true;
+}
+} // namespace
+
 void Controller::EventHandler::KeyboardFocusGainEvent(Controller& controller, bool scrollToCursor)
 {
   DALI_ASSERT_DEBUG(controller.mImpl->mEventData && "Unexpected KeyboardFocusGainEvent");
@@ -612,7 +641,15 @@ void Controller::EventHandler::SelectEvent(Controller& controller, float x, floa
 
   if(NULL != controller.mImpl->mEventData)
   {
-    if(selectType == SelectionType::ALL)
+    if(selectType == SelectionType::ALL && CanApplyLogicalSelection(*controller.mImpl))
+    {
+      ApplyLogicalSelection(*controller.mImpl, 0u, static_cast<uint32_t>(controller.mImpl->mModel->mLogicalModel->mText.Count()));
+    }
+    else if(selectType == SelectionType::NONE && CanApplyLogicalSelection(*controller.mImpl))
+    {
+      ControllerImplEventHandler::OnSelectNoneEvent(*controller.mImpl);
+    }
+    else if(selectType == SelectionType::ALL)
     {
       Event event(Event::SELECT_ALL);
       controller.mImpl->mEventData->mEventQueue.push_back(event);
@@ -644,7 +681,11 @@ void Controller::EventHandler::SelectEvent(Controller& controller, const uint32_
 
   if(NULL != controller.mImpl->mEventData)
   {
-    if(selectType == SelectionType::RANGE)
+    if(selectType == SelectionType::RANGE && start != end && CanApplyLogicalSelection(*controller.mImpl))
+    {
+      ApplyLogicalSelection(*controller.mImpl, start, end);
+    }
+    else if(selectType == SelectionType::RANGE)
     {
       Event event(Event::SELECT_RANGE);
       event.p2.mUint = start;
@@ -696,23 +737,13 @@ void Controller::EventHandler::ProcessModifyEvents(Controller& controller)
 
   if(NULL != controller.mImpl->mEventData)
   {
-    uint32_t oldStart, oldEnd;
-    oldStart = controller.mImpl->mEventData->mLeftSelectionPosition;
-    oldEnd   = controller.mImpl->mEventData->mRightSelectionPosition;
-
     // When the text is being modified, delay cursor blinking
     controller.mImpl->mEventData->mDecorator->DelayCursorBlink();
 
-    // Update selection position after modifying the text
-    controller.mImpl->mEventData->mLeftSelectionPosition  = controller.mImpl->mEventData->mPrimaryCursorPosition;
-    controller.mImpl->mEventData->mRightSelectionPosition = controller.mImpl->mEventData->mPrimaryCursorPosition;
-
-    if(controller.mImpl->mSelectableControlInterface != nullptr &&
-       controller.mImpl->mEventData->mState == EventData::SELECTING)
+    // A selection made after the last edit already refers to the updated text.
+    if(controller.mImpl->mEventData->mState != EventData::SELECTING)
     {
-      controller.mImpl->mSelectableControlInterface->SelectionChanged(
-        oldStart, oldEnd, controller.mImpl->mEventData->mLeftSelectionPosition,
-        controller.mImpl->mEventData->mRightSelectionPosition);
+      controller.mImpl->mEventData->CollapseSelection();
     }
   }
 

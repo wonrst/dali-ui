@@ -446,7 +446,9 @@ bool ControllerImplModelUpdater::Update(Controller::Impl&           impl,
     Dali::Integration::InputMethodContext::GetPreeditStyle(impl.mEventData->mInputMethodContext, attrs);
     Dali::Integration::InputMethodContext::PreeditStyle type = Dali::Integration::InputMethodContext::PreeditStyle::NONE;
 
-    // Check the type of preedit and run it.
+    // Surrounding deletion can reshape the preedit without a new PRE_EDIT event.
+    // Rebuild glyph ranges from the current mapping, even if an attribute is now out of bounds.
+    targetModel.mVisualModel->mUnderlineRuns.Clear();
     for(Dali::Integration::InputMethodContext::PreEditAttributeDataContainer::Iterator it = attrs.Begin(), endIt = attrs.End();
         it != endIt; it++)
     {
@@ -455,24 +457,46 @@ bool ControllerImplModelUpdater::Update(Controller::Impl&           impl,
                     attrData.preeditType, attrData.startIndex, attrData.endIndex);
       type = attrData.preeditType;
 
-      // Check the number of commit characters for the start position.
-      unsigned int numberOfCommit  = impl.mEventData->mPrimaryCursorPosition - impl.mEventData->mPreEditLength;
-      Length       numberOfIndices = attrData.endIndex - attrData.startIndex;
+      const CharacterIndex numberOfCommit = impl.mEventData->mPreEditStartPosition;
+      if(attrData.endIndex <= attrData.startIndex || attrData.endIndex > impl.mEventData->mPreEditStyleLength ||
+         numberOfCommit >= numberOfCharacters || attrData.endIndex > numberOfCharacters - numberOfCommit)
+      {
+        continue;
+      }
+      const Length numberOfIndices = attrData.endIndex - attrData.startIndex;
+      const auto   addUnderline    = [&targetModel, &attrData, numberOfCommit, numberOfCharacters]()
+      {
+        auto&       visual = *targetModel.mVisualModel;
+        const auto& map    = visual.mCharactersToGlyph;
+        if(map.Count() != numberOfCharacters)
+        {
+          return;
+        }
+
+        // All characters in a cluster map to its first glyph. Include the whole
+        // last cluster even if the attribute ends in the middle of it.
+        const GlyphIndex first = map[numberOfCommit + attrData.startIndex];
+        CharacterIndex   end   = numberOfCommit + attrData.endIndex;
+        while(end < numberOfCharacters && map[end] == map[end - 1u])
+        {
+          ++end;
+        }
+        const Length     glyphCount = targetModel.GetNumberOfGlyphs();
+        const GlyphIndex limit      = end < numberOfCharacters ? map[end] : glyphCount;
+        if(first < limit && limit <= glyphCount)
+        {
+          UnderlinedGlyphRun underlineRun;
+          underlineRun.glyphRun = {first, limit - first};
+          visual.mUnderlineRuns.PushBack(underlineRun);
+        }
+      };
 
       switch(type)
       {
         case Dali::Integration::InputMethodContext::PreeditStyle::UNDERLINE:
         {
           // Add the underline for the pre-edit text.
-          UnderlinedGlyphRun underlineRun;
-          underlineRun.glyphRun.glyphIndex     = attrData.startIndex + numberOfCommit;
-          underlineRun.glyphRun.numberOfGlyphs = numberOfIndices;
-          impl.mModel->mVisualModel->mUnderlineRuns.PushBack(underlineRun);
-
-          if(0u != impl.mModel->mLogicalModel->mUnderlinedCharacterRuns.Count())
-          {
-            impl.CopyUnderlinedFromLogicalToVisualModels(false);
-          }
+          addUnderline();
           break;
         }
         case Dali::Integration::InputMethodContext::PreeditStyle::REVERSE:
@@ -508,11 +532,6 @@ bool ControllerImplModelUpdater::Update(Controller::Impl&           impl,
           colorRun.characterRun.characterIndex     = attrData.startIndex + numberOfCommit;
           colorRun.characterRun.numberOfCharacters = numberOfIndices;
           impl.mModel->mLogicalModel->mColorRuns.PushBack(colorRun);
-
-          if(0u != impl.mModel->mLogicalModel->mUnderlinedCharacterRuns.Count())
-          {
-            impl.CopyUnderlinedFromLogicalToVisualModels(false);
-          }
           break;
         }
         case Dali::Integration::InputMethodContext::PreeditStyle::HIGHLIGHT:
@@ -522,11 +541,6 @@ bool ControllerImplModelUpdater::Update(Controller::Impl&           impl,
           backgroundColorRun.characterRun.numberOfCharacters = numberOfIndices;
           backgroundColorRun.color                           = LIGHT_BLUE;
           impl.mModel->mLogicalModel->mBackgroundColorRuns.PushBack(backgroundColorRun);
-
-          if(0u != impl.mModel->mLogicalModel->mUnderlinedCharacterRuns.Count())
-          {
-            impl.CopyUnderlinedFromLogicalToVisualModels(false);
-          }
           break;
         }
         case Dali::Integration::InputMethodContext::PreeditStyle::CUSTOM_PLATFORM_STYLE_1:
@@ -538,15 +552,7 @@ bool ControllerImplModelUpdater::Update(Controller::Impl&           impl,
           backgroundColorRun.color                           = BACKGROUND_SUB4;
           impl.mModel->mLogicalModel->mBackgroundColorRuns.PushBack(backgroundColorRun);
 
-          UnderlinedGlyphRun underlineRun;
-          underlineRun.glyphRun.glyphIndex     = attrData.startIndex + numberOfCommit;
-          underlineRun.glyphRun.numberOfGlyphs = numberOfIndices;
-          impl.mModel->mVisualModel->mUnderlineRuns.PushBack(underlineRun);
-
-          if(0u != impl.mModel->mLogicalModel->mUnderlinedCharacterRuns.Count())
-          {
-            impl.CopyUnderlinedFromLogicalToVisualModels(false);
-          }
+          addUnderline();
           break;
         }
         case Dali::Integration::InputMethodContext::PreeditStyle::CUSTOM_PLATFORM_STYLE_2:
@@ -558,15 +564,7 @@ bool ControllerImplModelUpdater::Update(Controller::Impl&           impl,
           backgroundColorRun.color                           = BACKGROUND_SUB5;
           impl.mModel->mLogicalModel->mBackgroundColorRuns.PushBack(backgroundColorRun);
 
-          UnderlinedGlyphRun underlineRun;
-          underlineRun.glyphRun.glyphIndex     = attrData.startIndex + numberOfCommit;
-          underlineRun.glyphRun.numberOfGlyphs = numberOfIndices;
-          impl.mModel->mVisualModel->mUnderlineRuns.PushBack(underlineRun);
-
-          if(0u != impl.mModel->mLogicalModel->mUnderlinedCharacterRuns.Count())
-          {
-            impl.CopyUnderlinedFromLogicalToVisualModels(false);
-          }
+          addUnderline();
           break;
         }
         case Dali::Integration::InputMethodContext::PreeditStyle::CUSTOM_PLATFORM_STYLE_3:
@@ -578,15 +576,7 @@ bool ControllerImplModelUpdater::Update(Controller::Impl&           impl,
           backgroundColorRun.color                           = BACKGROUND_SUB6;
           impl.mModel->mLogicalModel->mBackgroundColorRuns.PushBack(backgroundColorRun);
 
-          UnderlinedGlyphRun underlineRun;
-          underlineRun.glyphRun.glyphIndex     = attrData.startIndex + numberOfCommit;
-          underlineRun.glyphRun.numberOfGlyphs = numberOfIndices;
-          impl.mModel->mVisualModel->mUnderlineRuns.PushBack(underlineRun);
-
-          if(0u != impl.mModel->mLogicalModel->mUnderlinedCharacterRuns.Count())
-          {
-            impl.CopyUnderlinedFromLogicalToVisualModels(false);
-          }
+          addUnderline();
           break;
         }
         case Dali::Integration::InputMethodContext::PreeditStyle::CUSTOM_PLATFORM_STYLE_4:
@@ -598,15 +588,7 @@ bool ControllerImplModelUpdater::Update(Controller::Impl&           impl,
           backgroundColorRun.color                           = BACKGROUND_SUB7;
           impl.mModel->mLogicalModel->mBackgroundColorRuns.PushBack(backgroundColorRun);
 
-          UnderlinedGlyphRun underlineRun;
-          underlineRun.glyphRun.glyphIndex     = attrData.startIndex + numberOfCommit;
-          underlineRun.glyphRun.numberOfGlyphs = numberOfIndices;
-          impl.mModel->mVisualModel->mUnderlineRuns.PushBack(underlineRun);
-
-          if(0u != impl.mModel->mLogicalModel->mUnderlinedCharacterRuns.Count())
-          {
-            impl.CopyUnderlinedFromLogicalToVisualModels(false);
-          }
+          addUnderline();
           break;
         }
         case Dali::Integration::InputMethodContext::PreeditStyle::NONE:
@@ -615,6 +597,12 @@ bool ControllerImplModelUpdater::Update(Controller::Impl&           impl,
           break;
         }
       }
+    }
+    if(!targetModel.mLogicalModel->mUnderlinedCharacterRuns.Empty() &&
+       targetModel.mVisualModel->mCharactersToGlyph.Count() == numberOfCharacters &&
+       targetModel.mVisualModel->mGlyphsPerCharacter.Count() == numberOfCharacters)
+    {
+      impl.CopyUnderlinedFromLogicalToVisualModels(false);
     }
     attrs.Clear();
     updated = true;

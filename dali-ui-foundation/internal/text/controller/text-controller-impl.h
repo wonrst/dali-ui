@@ -23,6 +23,7 @@
 #include <dali/integration-api/adaptor-framework/adaptor.h>
 #include <dali/integration-api/adaptor-framework/clipboard-integ.h>
 #include <dali/public-api/rendering/shader.h>
+#include <algorithm>
 #include <utility>
 
 // INTERNAL INCLUDES
@@ -120,6 +121,13 @@ struct EventData
 
   ~EventData() = default;
 
+  // Keep the logical range current for clipboard requests before layout.
+  void CollapseSelection()
+  {
+    mLeftSelectionPosition  = mPrimaryCursorPosition;
+    mRightSelectionPosition = mPrimaryCursorPosition;
+  }
+
   static bool IsEditingState(State stateToCheck)
   {
     return (stateToCheck == EDITING || stateToCheck == EDITING_WITH_POPUP || stateToCheck == EDITING_WITH_GRAB_HANDLE ||
@@ -154,6 +162,7 @@ struct EventData
 
   CharacterIndex mPreEditStartPosition; ///< Used to remove the pre-edit text if necessary.
   Length         mPreEditLength;        ///< Used to remove the pre-edit text if necessary.
+  Length         mPreEditStyleLength;   ///< Unchanged prefix covered by the latest IME attributes.
 
   float mCursorHookPositionX; ///< Used to move the cursor with the keys or when scrolling the text vertically with the
                               ///< handles.
@@ -180,7 +189,7 @@ struct EventData
   bool mIsRightHandleSelected : 1;        ///< Whether is the right handle the one which is selected.
   bool mUpdateHighlightBox : 1;           ///< True if the text selection high light box must be updated.
   bool mScrollAfterUpdatePosition : 1;    ///< Whether to scroll after the cursor position is updated.
-  bool mScrollAfterDelete : 1;            ///< Whether to scroll after delete characters.
+  bool mScrollAfterDelete : 1;            ///< Restore the cursor offset after deletion or deferred cursor placement.
   bool mAllTextSelected : 1;              ///< True if the selection handles are selecting all the text.
   bool mUpdateInputStyle : 1;             ///< Whether to update the input style after moving the cursor.
   bool mPasswordInput : 1;                ///< True if password input is enabled.
@@ -318,6 +327,26 @@ struct TextUpdateInfo
   bool
        mFullRelayoutNeeded : 1;          ///< Whether a full re-layout is needed. i.e. when a new size is set to the text control.
   bool mIsLastCharacterNewParagraph : 1; ///< Whether the last character is a new paragraph character.
+
+  /**
+   * @brief Marks the entire previous layout for replacement.
+   * @param[in] newLength The text length after the edit.
+   */
+  void SetFullUpdate(Length newLength)
+  {
+    mCharacterIndex             = 0u;
+    mNumberOfCharactersToRemove = mPreviousNumberOfCharacters;
+    mNumberOfCharactersToAdd    = newLength;
+    mClearAll                   = true;
+  }
+
+  /**
+   * @brief Merges a replacement in current text coordinates into the pending layout update.
+   * @param[in] start The first character affected by the edit.
+   * @param[in] removed The number of characters replaced.
+   * @param[in] added The length of the replacement.
+   */
+  void AccumulateEdit(CharacterIndex start, Length removed, Length added);
 
   void Clear()
   {
@@ -807,6 +836,35 @@ public:
       return;
     }
 
+    if(removedLength != 0u && mEventData && mEventData->mPreEditFlag)
+    {
+      // Move the composition endpoints through the actual source deletion.
+      const auto afterDelete = [start, removedLength](CharacterIndex index)
+      {
+        return index <= start ? index : index - std::min(index - start, removedLength);
+      };
+      const auto startBefore = mEventData->mPreEditStartPosition;
+      const auto size        = mModel->mLogicalModel->mText.Count();
+      const auto first       = afterDelete(startBefore);
+      const auto last        = startBefore < size && mEventData->mPreEditLength <= size - startBefore
+                                 ? afterDelete(startBefore + mEventData->mPreEditLength)
+                                 : first;
+      if(first >= last)
+      {
+        ClearPreEditFlag();
+      }
+      else
+      {
+        // Cached IME offsets after the deletion no longer identify the same characters.
+        if(last - first < mEventData->mPreEditLength)
+        {
+          mEventData->mPreEditStyleLength = std::min(mEventData->mPreEditStyleLength, start - first);
+        }
+        mEventData->mPreEditStartPosition = first;
+        mEventData->mPreEditLength        = last - first;
+      }
+    }
+
     if(mEventData && mEventData->mEditableStyledText)
     {
       mEventData->mEditableStyledText->ApplyEdit(start, removedLength, insertedLength);
@@ -933,6 +991,7 @@ public:
       mEventData->mPreEditFlag          = false;
       mEventData->mPreEditStartPosition = 0;
       mEventData->mPreEditLength        = 0;
+      mEventData->mPreEditStyleLength   = 0;
     }
   }
 
@@ -1156,6 +1215,13 @@ public:
    * @copydoc Text::Controller::GetPrimaryCursorPosition()
    */
   CharacterIndex GetPrimaryCursorPosition() const;
+
+  /**
+   * @brief Checks whether the character and glyph tables are current.
+   * @param[in] model The model to read, which may be projected for cursor geometry.
+   * @return True if the tables have matching sizes and no mapping update is pending.
+   */
+  bool HasCurrentMapping(const Model& model) const;
 
   /**
    * @copydoc Text::Controller::SetPrimaryCursorPosition()

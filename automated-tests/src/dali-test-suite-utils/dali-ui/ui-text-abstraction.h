@@ -40,6 +40,9 @@ unsigned int SetTestEllipsisFailurePointSize(unsigned int pointSize);
 unsigned int       GetTestSystemDefaultsResetCount(FontClient& client);
 const std::string& GetTestShapingLanguage(Shaping& shaping);
 void               SetTestShapingFailures(Shaping& shaping, unsigned int count);
+void               SetTestFontLookupFailures(FontClient& client, unsigned int count);
+void               SetTestVariationCharacter(FontClient& client, Character character);
+void               SetTestLigature(Shaping& shaping, Character first, Character second);
 } // namespace TextAbstraction
 } // namespace DALI_NAMESPACE
 

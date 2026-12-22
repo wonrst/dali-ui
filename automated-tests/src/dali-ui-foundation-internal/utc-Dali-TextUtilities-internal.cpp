@@ -243,9 +243,19 @@ int UtcDaliTextClusteredCharacterRunP(void)
 {
   Text::VisualModelPtr visual = Text::VisualModel::New();
   Text::LogicalModelPtr logical = Text::LogicalModel::New();
+  // Partial tables must not turn an unknown cluster into a larger edit.
+  const auto checkSingleCharacter = [&visual, &logical]()
+  {
+    const auto run = Text::RetrieveClusteredCharactersOfCharacterIndex(visual, logical, 1u);
+    DALI_TEST_EQUALS(run.characterIndex, 1u, TEST_LOCATION);
+    DALI_TEST_EQUALS(run.numberOfCharacters, 1u, TEST_LOCATION);
+  };
+  checkSingleCharacter();
   visual->mCharactersToGlyph.PushBack(0u);
   visual->mCharactersToGlyph.PushBack(0u);
+  checkSingleCharacter();
   visual->mCharactersPerGlyph.PushBack(2u);
+  checkSingleCharacter();
   visual->mGlyphsToCharacters.PushBack(0u);
 
   Text::ScriptRun script{};
@@ -262,11 +272,14 @@ int UtcDaliTextClusteredCharacterRunP(void)
   DALI_TEST_EQUALS(cluster.numberOfCharacters, 1u, TEST_LOCATION);
 
   visual->mCharactersPerGlyph[0] = 0u;
+  checkSingleCharacter();
   visual->mCharactersPerGlyph.PushBack(2u);
   visual->mGlyphsToCharacters.PushBack(0u);
   cluster = Text::RetrieveClusteredCharactersOfCharacterIndex(visual, logical, 1u);
   DALI_TEST_EQUALS(cluster.characterIndex, 0u, TEST_LOCATION);
   DALI_TEST_EQUALS(cluster.numberOfCharacters, 2u, TEST_LOCATION);
+  visual->mCharactersPerGlyph[1] = 3u;
+  checkSingleCharacter();
   END_TEST;
 }
 

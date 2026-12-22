@@ -2166,6 +2166,8 @@ void Controller::SetPasswordMode(PasswordMode mode)
       mImpl->mEventData->mDecoratorUpdated     = true;
       mImpl->mEventData->mUpdateCursorPosition = true;
     }
+    // Substitution changes the characters used by SetScripts.
+    mImpl->mOperationsPending = static_cast<OperationsMask>(mImpl->mOperationsPending | GET_SCRIPTS);
     InvalidateFontData();
 
     // TODO: Update the accessibility role when password mode changes.
@@ -2191,6 +2193,7 @@ void Controller::SetPasswordMaskCharacter(uint32_t character)
     }
     if(mImpl->mHiddenInput->GetMode() != HiddenText::Mode::NONE)
     {
+      mImpl->mOperationsPending = static_cast<OperationsMask>(mImpl->mOperationsPending | GET_SCRIPTS);
       InvalidateFontData();
     }
   }
@@ -2828,7 +2831,10 @@ void Controller::SetTextSelectionRange(const uint32_t* start, const uint32_t* en
     mImpl->mEventData->mCheckScrollAmount     = true;
     mImpl->mEventData->mIsLeftHandleSelected  = true;
     mImpl->mEventData->mIsRightHandleSelected = true;
-    mImpl->SetTextSelectionRange(start, end);
+    if(mImpl->mEventData->mSelectionEnabled)
+    {
+      mImpl->SetTextSelectionRange(start, end);
+    }
     RequestRelayout();
     EventHandler::KeyboardFocusGainEvent(*this, true);
   }

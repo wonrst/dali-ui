@@ -108,12 +108,6 @@ bool IsSameFontDescription(const TextAbstraction::FontDescription& lhs,
          lhs.type == rhs.type;
 }
 
-struct LastFontIdLookupCache
-{
-  bool               isValid{false};
-  FontIdLookupResult item;
-};
-
 bool IsSameFontIdLookupCacheItem(const FontIdLookupResult&               item,
                                  const TextAbstraction::FontDescription& fontDescription,
                                  const TextAbstraction::PointSize26Dot6  pointSize,
@@ -235,6 +229,41 @@ FontId FindTextPresentationFontForCharacter(TextAbstraction::FontClient&        
   }
 
   return 0u;
+}
+
+/**
+ * @brief Checks a possible font change at a sequence boundary.
+ * @param[in] text The UTF-32 source.
+ * @param[in] index The character being validated.
+ * @param[in] lastCharacter The last character in the validation range.
+ * @param[in] script The current emoji script.
+ * @param[in,out] cursor The next unexamined sequence start. Scanning forward preserves regional indicator pairs.
+ * @return True if the character starts a sequence with the current presentation.
+ */
+bool IsEmojiSequenceStart(const Character* text, CharacterIndex index, CharacterIndex lastCharacter,
+                          Script script, CharacterIndex& cursor)
+{
+  while(cursor <= index)
+  {
+    const CharacterIndex start           = cursor;
+    Length               length          = 0u;
+    const Script         characterScript = TextAbstraction::GetCharacterScript(text[start]);
+    Script               sequenceScript  = characterScript;
+    const bool           found           = GetEmojiSequence(text, start, lastCharacter, characterScript, length, sequenceScript);
+    cursor += found ? length : 1u;
+
+    if(start == index)
+    {
+      if(!found && sequenceScript != script)
+      {
+        // Match the selector fallback in SetScripts.
+        IsNewSequence(text, script, index, lastCharacter, sequenceScript);
+        return sequenceScript == script;
+      }
+      return found && sequenceScript == script;
+    }
+  }
+  return false;
 }
 
 bool CanReusePreviousEmojiFont(TextAbstraction::FontClient& fontClient, FontId previousFontId, Character character)
@@ -1028,10 +1057,9 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
 {
   DALI_LOG_INFO(gLogFilter, Debug::General, "-->MultilanguageSupport::ValidateFonts\n");
 
-  if(0u == numberOfCharacters)
+  if(0u == numberOfCharacters || startIndex >= text.Count() || numberOfCharacters > text.Count() - startIndex)
   {
     DALI_LOG_INFO(gLogFilter, Debug::General, "<--MultilanguageSupport::ValidateFonts\n");
-    // Nothing to do if there are no characters.
     return;
   }
 
@@ -1083,19 +1111,25 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
   FontId forcedEmojiSequenceFontId   = 0u;
 
   // Keep the fast path local first, then fall back to the support-owned cache cleared by ClearCache().
-  LastFontIdLookupCache fontIdLookupCache;
-  LastFontIdLookupCache fontIdWithoutBoldLookupCache;
+  FontIdLookupResult fontIdLookupCache;
+  FontIdLookupResult fontIdWithoutBoldLookupCache;
 
-  auto getCachedFontId = [this, &fontClient, &language](LastFontIdLookupCache&                  lastCache,
+  auto getCachedFontId = [this, &fontClient, &language](FontIdLookupResult&                     lastRequest,
                                                         const TextAbstraction::FontDescription& fontDescription,
                                                         TextAbstraction::PointSize26Dot6 pointSize, FaceIndex faceIndex,
-                                                        Property::Map* lookupVariationsMapPtr)
+                                                        Property::Map* lookupVariationsMapPtr, bool* requestChanged = nullptr)
   {
     const std::size_t variationsMapHash = lookupVariationsMapPtr ? lookupVariationsMapPtr->GetHash() : 0u;
-    if(lastCache.isValid &&
-       IsSameFontIdLookupCacheItem(lastCache.item, fontDescription, pointSize, faceIndex, variationsMapHash))
+    // Failed lookups retain the request key but must retry the font lookup.
+    const bool sameRequest = (lastRequest.fontId != 0u || requestChanged != nullptr) &&
+                             IsSameFontIdLookupCacheItem(lastRequest, fontDescription, pointSize, faceIndex, variationsMapHash);
+    if(requestChanged)
     {
-      return lastCache.item.fontId;
+      *requestChanged = !sameRequest;
+    }
+    if(sameRequest && lastRequest.fontId != 0u)
+    {
+      return lastRequest.fontId;
     }
 
     FontId fontId = FindCachedFontId(fontDescription, pointSize, faceIndex, variationsMapHash, language);
@@ -1118,12 +1152,13 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
       CacheFontId(fontDescription, pointSize, faceIndex, variationsMapHash, fontId, language);
     }
 
-    lastCache.isValid = fontId != 0u;
-    StoreFontIdLookupCacheItem(lastCache.item, fontDescription, pointSize, faceIndex, variationsMapHash, fontId);
+    StoreFontIdLookupCacheItem(lastRequest, fontDescription, pointSize, faceIndex, variationsMapHash, fontId);
     return fontId;
   };
 
-  CharacterIndex lastCharacter = startIndex + numberOfCharacters - 1u;
+  CharacterIndex       sequenceCursor      = startIndex;
+  CharacterIndex       firstChangedRequest = 0u; // A change always has a preceding character.
+  const CharacterIndex lastCharacter       = startIndex + numberOfCharacters - 1u;
   for(Length index = startIndex; index <= lastCharacter; ++index)
   {
     // Get the current character.
@@ -1140,11 +1175,9 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
                           currentFontDescription, currentFontPointSize, isDefaultFont);
 
     // Get the font for the current character.
-    FontId fontId = getCachedFontId(fontIdLookupCache,
-                                    currentFontDescription,
-                                    currentFontPointSize,
-                                    0,
-                                    variationsMapPtr);
+    bool   fontRequestChanged = false;
+    FontId fontId             = getCachedFontId(fontIdLookupCache, currentFontDescription, currentFontPointSize, 0u,
+                                                variationsMapPtr, index == startIndex ? nullptr : &fontRequestChanged);
 
     currentFontId = fontId;
 
@@ -1213,8 +1246,7 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
       isValidFont = fontClient.IsCharacterSupportedByFont(fontId, character);
     }
 
-    bool isEmojiScript = IsOneOfEmojiScripts(script);
-    bool isZWJ         = TextAbstraction::IsZeroWidthJoiner(character);
+    const bool isEmojiScript = IsOneOfEmojiScripts(script);
 
     if(hasForcedEmojiSequenceFont && index > forcedEmojiSequenceEndIndex)
     {
@@ -1222,6 +1254,8 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
       forcedEmojiSequenceFontId  = 0u;
     }
 
+    // Continuing a forced keycap inherits its selection. A new keycap selects its own font.
+    bool inheritedFont = hasForcedEmojiSequenceFont;
     if(!hasForcedEmojiSequenceFont && isEmojiScript)
     {
       KeycapSequenceInfo keycapSequenceInfo;
@@ -1254,15 +1288,45 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
       isValidFont = true;
     }
 
-    if(!useForcedEmojiSequenceFont &&
-       (previousScript == script) && (isZWJ || (isEmojiScript && TextAbstraction::EMOJI != script)))
+    const bool sameScript     = previousScript == script;
+    const bool continuesEmoji = sameScript && isEmojiScript && script != TextAbstraction::EMOJI;
+    if(!useForcedEmojiSequenceFont && (continuesEmoji || (sameScript && TextAbstraction::IsZeroWidthJoiner(character))))
     {
-      // This sequence should use the previous font.
-      if(CanReusePreviousEmojiFont(fontClient, previousFontId, character))
+      inheritedFont = CanReusePreviousEmojiFont(fontClient, previousFontId, character);
+    }
+
+    bool reselectEmojiFont = false;
+    if(inheritedFont && continuesEmoji)
+    {
+      if(fontRequestChanged && firstChangedRequest == 0u)
       {
-        fontId      = previousFontId;
-        isValidFont = true;
+        firstChangedRequest = index;
       }
+
+      if(firstChangedRequest && !useForcedEmojiSequenceFont &&
+         IsEmojiSequenceStart(textBuffer, index, lastCharacter, script, sequenceCursor))
+      {
+        reselectEmojiFont = true;
+        if(firstChangedRequest != index)
+        {
+          // A change inside the preceding sequence may have been undone.
+          // Compare with the request that selected the inherited font.
+          TextAbstraction::FontDescription previousDescription;
+          TextAbstraction::PointSize26Dot6 previousSize = defaultFontPointSize;
+          bool                             wasDefault   = true;
+          MergeFontDescriptions(fontDescriptions, defaultFontDescription, defaultFontPointSize, fontSizeScale,
+                                firstChangedRequest - 1u, previousDescription, previousSize, wasDefault);
+          reselectEmojiFont = previousSize != currentFontPointSize ||
+                              !IsSameFontDescription(previousDescription, currentFontDescription);
+        }
+        firstChangedRequest = 0u;
+      }
+    }
+
+    if(inheritedFont && !reselectEmojiFont && !useForcedEmojiSequenceFont)
+    {
+      fontId      = previousFontId;
+      isValidFont = true;
     }
 
     if(TextAbstraction::IsSpace(character) && TextAbstraction::HasLigatureMustBreak(script) &&
@@ -1315,9 +1379,10 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
       }
     }
 
-    if(isEmojiScript && (previousScript != script))
+    const bool enteringEmojiScript = isEmojiScript && !sameScript;
+    if(enteringEmojiScript)
     {
-      // New Emoji sequence should select font according to the variation selector (VS15 or VS16).
+      sequenceCursor = index;
       if(0u != currentFontRun.characterRun.numberOfCharacters)
       {
         // Store the font run.
@@ -1332,7 +1397,11 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
       currentFontRun.fontId                          = fontId;
       currentFontRun.isItalicRequired                = false;
       currentFontRun.isBoldRequired                  = false;
+    }
 
+    // Apply the existing presentation policy without closing a run solely for a request change.
+    if(enteringEmojiScript || reselectEmojiFont)
+    {
       if(!useForcedEmojiSequenceFont &&
          (TextAbstraction::IsEmojiColorScript(script) || TextAbstraction::IsEmojiTextScript(script)))
       {
@@ -1373,8 +1442,12 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
           }
           if(0u != requestedFontId)
           {
-            currentFontRun.fontId = fontId = requestedFontId;
-            isValidFont                    = true;
+            fontId      = requestedFontId;
+            isValidFont = true;
+            if(enteringEmojiScript)
+            {
+              currentFontRun.fontId = fontId;
+            }
           }
         }
       }
@@ -1431,9 +1504,13 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
 
     // Whether the current character is a new paragraph character.
     isNewParagraphCharacter = TextAbstraction::IsNewParagraph(character);
-    previousScript          = script;
-    currentFontId           = fontId;
-    previousFontId          = currentFontId;
+    if(firstChangedRequest && (!inheritedFont || previousFontId != fontId || !sameScript))
+    {
+      firstChangedRequest = 0u;
+    }
+    previousScript = script;
+    currentFontId  = fontId;
+    previousFontId = currentFontId;
   } // end traverse characters.
 
   if(0u != currentFontRun.characterRun.numberOfCharacters)
