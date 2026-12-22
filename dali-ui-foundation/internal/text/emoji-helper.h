@@ -58,7 +58,7 @@ bool IsNewSequence(const Character* const textBuffer, const TextAbstraction::Scr
  * @param[in] textBuffer The text.
  * @param[in] currentCharacterIndex The index of current character.
  * @param[in] lastCharacterIndex The index of last character.
- * @param[in] currentCharacterScript The script detected for the current character.
+ * @param[in] currentCharacterScript The original GetCharacterScript() result for this character, or UNKNOWN to look it up.
  * @param[out] sequenceLength Number of characters in the emoji sequence.
  * @param[out] sequenceScript Script to assign to every character in the sequence.
  *

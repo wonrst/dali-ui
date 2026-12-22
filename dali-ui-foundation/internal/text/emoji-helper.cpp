@@ -140,16 +140,20 @@ bool ConsumeTagSequence(const Character* const textBuffer, Length& index, const 
 }
 
 bool ConsumeEmojiElement(const Character* const textBuffer, const Length& currentCharacterIndex,
-                         const Length& lastCharacterIndex, bool allowComponentBase, EmojiElement& element)
+                         const Length& lastCharacterIndex, TextAbstraction::Script script, bool allowComponentBase, EmojiElement& element)
 {
   if(currentCharacterIndex > lastCharacterIndex)
   {
     return false;
   }
 
-  const Character               character = *(textBuffer + currentCharacterIndex);
-  const TextAbstraction::Script script    = TextAbstraction::GetCharacterScript(character);
-  const bool                    hasVariationFallbackSelector =
+  const Character character = *(textBuffer + currentCharacterIndex);
+  if(script == TextAbstraction::UNKNOWN)
+  {
+    script = TextAbstraction::GetCharacterScript(character);
+  }
+
+  const bool hasVariationFallbackSelector =
     (currentCharacterIndex + 1u <= lastCharacterIndex) &&
     IsPresentationSelector(*(textBuffer + currentCharacterIndex + 1u));
 
@@ -333,7 +337,7 @@ bool GetEmojiSequence(const Character* const textBuffer, const Length& currentCh
   }
 
   EmojiElement firstElement;
-  if(!ConsumeEmojiElement(textBuffer, currentCharacterIndex, lastCharacterIndex, false, firstElement))
+  if(!ConsumeEmojiElement(textBuffer, currentCharacterIndex, lastCharacterIndex, currentCharacterScript, false, firstElement))
   {
     return false;
   }
@@ -348,7 +352,7 @@ bool GetEmojiSequence(const Character* const textBuffer, const Length& currentCh
     EmojiElement nextElement;
 
     if(afterJoinerIndex <= lastCharacterIndex &&
-       ConsumeEmojiElement(textBuffer, afterJoinerIndex, lastCharacterIndex, true, nextElement))
+       ConsumeEmojiElement(textBuffer, afterJoinerIndex, lastCharacterIndex, TextAbstraction::UNKNOWN, true, nextElement))
     {
       hasJoinerSequence = true;
       sequenceScript    = TextAbstraction::EMOJI_COLOR;
