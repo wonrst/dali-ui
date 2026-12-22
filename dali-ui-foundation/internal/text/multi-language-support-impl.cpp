@@ -1156,6 +1156,10 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
     return fontId;
   };
 
+  const bool                       hasFontDescriptions = !fontDescriptions.Empty();
+  TextAbstraction::FontDescription mergedFontDescription;
+  const auto&                      currentFontDescription = hasFontDescriptions ? mergedFontDescription : defaultFontDescription;
+
   CharacterIndex       sequenceCursor      = startIndex;
   CharacterIndex       firstChangedRequest = 0u; // A change always has a preceding character.
   const CharacterIndex lastCharacter       = startIndex + numberOfCharacters - 1u;
@@ -1166,13 +1170,13 @@ void MultilanguageSupport::ValidateFonts(TextAbstraction::FontClient&           
     bool            isItalicRequired = false;
     bool            isBoldRequired   = false;
 
-    // new description for current character
-    TextAbstraction::FontDescription currentFontDescription;
     TextAbstraction::PointSize26Dot6 currentFontPointSize = defaultFontPointSize;
     bool                             isDefaultFont        = true;
-
-    MergeFontDescriptions(fontDescriptions, defaultFontDescription, defaultFontPointSize, fontSizeScale, index,
-                          currentFontDescription, currentFontPointSize, isDefaultFont);
+    if(hasFontDescriptions)
+    {
+      MergeFontDescriptions(fontDescriptions, defaultFontDescription, defaultFontPointSize, fontSizeScale, index,
+                            mergedFontDescription, currentFontPointSize, isDefaultFont);
+    }
 
     // Get the font for the current character.
     bool   fontRequestChanged = false;
